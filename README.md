@@ -107,9 +107,13 @@ En el VPS se usa `CODEX_SANDBOX=danger-full-access` porque la caja propia de Cod
 
 - Escucha solo en `127.0.0.1`. No lo expongas a internet sin HTTPS.
 - La IA y la terminal solo pueden escribir en `workspace/` y `data/`: no pueden modificar el código de Studio ni tus proyectos.
+- ↶ Deshacer no cubre lo que cambie dentro de un proyecto clonado con su propio `.git` en el workspace; Studio avisa cuando pasa.
 - Login con contraseña, cookie `HttpOnly` + `SameSite=Strict`, límite de intentos y comprobación de origen en WebSockets.
 - La terminal y Codex corren como el usuario `studio`: lo que hagan no alcanza a otros usuarios ni proyectos.
 - El login de Codex, los chats y tus agentes/skills viven en `data/` (fuera de git).
+- **Ojo: el aislamiento impide escribir, no leer.** Por permisos normales de Linux, el usuario `studio` puede leer carpetas como `/opt` o `/var/www`. Para que la IA no lea tus otros proyectos (y sus `.env`), ocúltalos con `deploy/aislamiento-ejemplo.conf` (explicado dentro del archivo).
+- La IA no recibe la contraseña de la web en sus variables de entorno.
+- La página tiene Content-Security-Policy: las imágenes de otras webs que escriba la IA no se cargan solas (salen como enlace), para que no puedan usarse para sacar datos.
 
 ## Estructura
 

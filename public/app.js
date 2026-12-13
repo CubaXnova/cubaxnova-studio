@@ -11,7 +11,8 @@ const fileUrl = (p, dl) => `/api/files?path=${encodeURIComponent(p)}${dl ? '&dow
 // Convierte los enlaces a archivos locales en enlaces que abren el archivo, y muestra las imágenes dentro del chat.
 function md(s) {
   const tpl = document.createElement('template');
-  tpl.innerHTML = DOMPurify.sanitize(marked.parse(String(s ?? '')));
+  // RETURN_DOM_FRAGMENT: se usa el resultado ya limpio como DOM, sin volver a interpretar el HTML como texto.
+  tpl.content.append(DOMPurify.sanitize(marked.parse(String(s ?? '')), { RETURN_DOM_FRAGMENT: true }));
   for (const a of tpl.content.querySelectorAll('a[href]')) {
     const href = a.getAttribute('href');
     if (/^(https?:|mailto:)/i.test(href)) { a.target = '_blank'; a.rel = 'noopener'; continue; }
@@ -26,7 +27,13 @@ function md(s) {
   }
   for (const img of tpl.content.querySelectorAll('img[src]')) {
     const src = img.getAttribute('src');
-    if (!/^(https?:|data:|\/api\/files)/i.test(src)) img.src = `/api/files?path=${encodeURIComponent(src)}`;
+    if (/^https?:/i.test(src)) {
+      // Imagen de otra web: no se carga sola (podría usarse para sacar datos). Se deja como enlace que tú decides abrir.
+      const a = document.createElement('a');
+      a.href = src; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      a.textContent = `🖼 imagen externa (${(() => { try { return new URL(src).host; } catch { return 'web'; } })()})`;
+      img.replaceWith(a);
+    } else if (!/^(data:|\/api\/files)/i.test(src)) img.src = `/api/files?path=${encodeURIComponent(src)}`;
   }
   return tpl.innerHTML;
 }
@@ -543,8 +550,10 @@ function addSnapshot(m) {
   const el = document.createElement('div');
   el.className = `snap ${m.undone ? 'undone' : ''}`;
   const n = m.files?.length || 0;
+  const nested = (m.nested || []).length
+    ? `<div class="muted tiny">⚠ Deshacer no revierte lo que cambie dentro de estos proyectos con su propio git: ${m.nested.map(esc).join(', ')}. Usa git dentro de cada uno.</div>` : '';
   el.innerHTML = `<div class="row"><span>📸 Esta tarea cambió <b>${n}</b> archivo${n === 1 ? '' : 's'}</span>
-    ${m.undone ? '<b>↶ Deshecho</b>' : '<button class="btn small undo">↶ Deshacer</button>'}</div>
+    ${!m.hash ? '' : m.undone ? '<b>↶ Deshecho</b>' : '<button class="btn small undo">↶ Deshacer</button>'}</div>${nested}
     <details><summary class="muted tiny">Ver archivos</summary><ul>${(m.files || []).map((f) =>
       `<li><span class="st-${esc(f.status)}">${ST[f.status] || esc(f.status)}</span> ${esc(f.path)}</li>`).join('')}</ul></details>`;
   el.querySelector('.undo')?.addEventListener('click', async (e) => {
