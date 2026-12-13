@@ -777,12 +777,65 @@ function startTerminal() {
   connect();
   new ResizeObserver(fitTerm).observe($('#terminal'));
   $('#termFit').addEventListener('click', fitTerm);
+  // Copiar y pegar (en el móvil la terminal no deja seleccionar con el dedo)
+  $('#termCopy').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (term.hasSelection()) {
+      avisoBoton(btn, await copiarTexto(term.getSelection()) ? '✓ Copiado' : '✘ No se pudo');
+      term.clearSelection();
+      return;
+    }
+    $('#termText').value = textoTerminal();
+    $('#termTextDlg').showModal();
+    const t = $('#termText'); t.scrollTop = t.scrollHeight;
+  });
+  $('#termTextCopy').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const t = $('#termText');
+    const elegido = t.value.slice(t.selectionStart, t.selectionEnd);
+    avisoBoton(btn, await copiarTexto(elegido || t.value) ? '✓ Copiado' : '✘ No se pudo');
+  });
+  $('#termTextClose').addEventListener('click', () => { $('#termTextDlg').close(); term.focus(); });
+  $('#termPaste').addEventListener('click', async () => {
+    let texto = '';
+    try { texto = await navigator.clipboard.readText(); } catch { /* sin permiso o sin HTTPS */ }
+    if (!texto) texto = prompt('Pega aquí el texto para la terminal:') || '';
+    if (texto && tws?.readyState === 1) tws.send(JSON.stringify({ type: 'input', data: texto }));
+    term.focus();
+  });
   // Teclas especiales para el móvil
   $$('[data-key]').forEach((b) => b.addEventListener('click', () => {
     const seq = JSON.parse(`"${b.dataset.key}"`);
     if (tws?.readyState === 1) tws.send(JSON.stringify({ type: 'input', data: seq }));
     term.focus();
   }));
+}
+
+/** Las últimas líneas de la terminal como texto (sin las líneas vacías del final). */
+function textoTerminal(max = 400) {
+  const b = term.buffer.active;
+  const lineas = [];
+  for (let i = Math.max(0, b.length - max); i < b.length; i++) lineas.push(b.getLine(i)?.translateToString(true) ?? '');
+  while (lineas.length && !lineas[lineas.length - 1].trim()) lineas.pop();
+  return lineas.join('\n');
+}
+/** Copia al portapapeles. Sin HTTPS el navegador no da permiso: se usa el método antiguo. */
+async function copiarTexto(texto) {
+  if (!texto) return false;
+  try { await navigator.clipboard.writeText(texto); return true; } catch { /* se prueba el antiguo */ }
+  const ta = document.createElement('textarea');
+  ta.value = texto; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+  (document.querySelector('dialog[open]') || document.body).append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* nada */ }
+  ta.remove();
+  return ok;
+}
+function avisoBoton(btn, texto) {
+  const antes = btn.dataset.texto || btn.textContent;
+  btn.dataset.texto = antes; btn.textContent = texto;
+  clearTimeout(btn._aviso); btn._aviso = setTimeout(() => { btn.textContent = antes; }, 1600);
 }
 
 /* ---------------- Inicio ---------------- */

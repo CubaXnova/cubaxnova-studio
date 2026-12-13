@@ -189,9 +189,21 @@
             <button class="btn ghost" data-key="\u0003">Ctrl+C</button>
             <button class="btn ghost" data-key="\u001b[A">↑</button>
             <button class="btn ghost" data-key="\u001b[B">↓</button>
+            <button id="termCopy" class="btn ghost" type="button" title="Copiar lo seleccionado o elegir texto de la terminal">Copiar</button>
+            <button id="termPaste" class="btn ghost" type="button" title="Pegar en la terminal">Pegar</button>
             <button id="termFit" class="btn ghost">Ajustar</button>
           </div></div>
         <div id="terminal"></div>
+        <!-- Texto de la terminal para seleccionar con el dedo (en el móvil la terminal no deja seleccionar bien) -->
+        <dialog id="termTextDlg" class="term-dlg" aria-labelledby="termTextTitle">
+          <div class="term-dlg-head"><b id="termTextTitle">Texto de la terminal</b>
+            <span class="muted">Mantén pulsado para elegir un trozo, o copia todo.</span></div>
+          <textarea id="termText" readonly spellcheck="false"></textarea>
+          <div class="term-dlg-foot">
+            <button id="termTextCopy" class="btn primary" type="button">Copiar todo</button>
+            <button id="termTextClose" class="btn ghost" type="button">Cerrar</button>
+          </div>
+        </dialog>
       </section>
     </main>
 
