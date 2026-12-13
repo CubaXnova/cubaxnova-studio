@@ -137,9 +137,10 @@ const cmdOut = (bin, args, env) => new Promise((resolve) => {
 });
 api.get('/status', wrap(async () => {
   const codexBinPath = config.codexBin || path.join(ROOT, 'node_modules', '.bin', 'codex');
-  const [codex, claude] = await Promise.all([
+  const [codex, claude, gateway] = await Promise.all([
     cmdOut(codexBinPath, ['login', 'status'], codexEnv()),
     cmdOut(claudeBin(), ['auth', 'status', '--json'], claudeEnv()),
+    fetch(`${config.freellmapiUrl}/api/ping`, { signal: AbortSignal.timeout(2500) }).then((r) => r.ok).catch(() => false),
   ]);
   let claudeOk = false;
   try { claudeOk = Boolean(JSON.parse(claude).loggedIn); } catch { /* sin json */ }
@@ -150,6 +151,8 @@ api.get('/status', wrap(async () => {
     claudeOk,
     workspace: config.workspaceDir,
     sandbox: config.codexSandbox,
+    gatewayOk: gateway,
+    gatewayConfigured: Boolean(config.freellmapiApiKey),
   };
 }));
 
@@ -202,12 +205,20 @@ function broadcast(ev) {
   const data = JSON.stringify(ev);
   for (const c of chatClients) if (c.readyState === 1) c.send(data);
 }
-const broadcastQueue = () => broadcast({ type: 'queue', items: queueView(), running: job ? { chatId: job.chatId, title: job.title } : null });
+const runningView = () => job ? {
+  id: job.id, chatId: job.chatId, title: job.title, provider: job.provider,
+  routeProfile: job.routeProfile, model: job.model, startedAt: job.startedAt,
+  lastActivityAt: job.lastActivityAt, phase: job.phase,
+  cancelling: job.controller.signal.aborted,
+} : null;
+const broadcastQueue = () => broadcast({ type: 'queue', items: queueView(), running: runningView() });
+setInterval(() => { if (job) broadcastQueue(); }, 5000).unref();
 
 function enqueue(msg) {
   const files = Array.isArray(msg.files) ? msg.files.slice(0, 10).map(String) : [];
   const provider = msg.provider === 'claude' ? 'claude' : 'codex';
-  queue.push({ id: crypto.randomUUID(), chatId: msg.chatId || null, text: String(msg.text).trim(), files, agent: msg.agent || null, provider, at: Date.now() });
+  const routeProfile = msg.routeProfile === 'freellmapi' ? 'freellmapi' : 'native';
+  queue.push({ id: crypto.randomUUID(), chatId: msg.chatId || null, text: String(msg.text).trim(), files, agent: msg.agent || null, provider, routeProfile, at: Date.now() });
   saveQueue();
   broadcastQueue();
   runNext();
@@ -221,21 +232,36 @@ function runNext() {
 }
 
 async function runJob(msg) {
-  job = { chatId: msg.chatId || null, title: msg.text.slice(0, 60), controller: new AbortController(), live: [], lastText: '', error: null };
+  const model = msg.routeProfile === 'freellmapi'
+    ? (msg.provider === 'claude' ? config.freellmapiClaudeModel : config.freellmapiCodexModel)
+    : (msg.provider === 'claude' ? config.claudeModel : config.codexModel);
+  job = { id: msg.id, chatId: msg.chatId || null, title: msg.text.slice(0, 60),
+    provider: msg.provider, routeProfile: msg.routeProfile, model: model || 'Predeterminado',
+    startedAt: Date.now(), lastActivityAt: Date.now(), phase: 'Preparando archivos',
+    controller: new AbortController(), live: [], lastText: '', error: null };
   broadcastQueue();
   const emit = (ev) => {
+    job.lastActivityAt = Date.now();
+    if (ev.type === 'turn') job.phase = ev.name + ' trabajando';
+    if (ev.type === 'item') job.phase = ev.item?.phase === 'started' ? 'Ejecutando ' + (ev.item.kind || 'herramienta') : 'Procesando resultado';
+    if (ev.type === 'delegation') job.phase = 'Delegando a ' + ev.name;
     if (ev.type === 'chat') { job.chatId = ev.chatId; job.title = ev.title || job.title; }
     if (ev.type === 'message' && !ev.sub && ev.text) job.lastText = ev.text;
     if (ev.type === 'error') job.error = ev.text;
     broadcast(ev);
   };
-  await snaps.before(msg.text);
   try {
-    await sendMessage({ chatId: msg.chatId, text: msg.text, files: msg.files || [], agentId: msg.agent, provider: msg.provider, emit, signal: job.controller.signal });
+    await snaps.before(msg.text);
+    if (job.controller.signal.aborted) { emit({ type: 'error', text: 'Detenido' }); return; }
+    job.phase = 'Iniciando agente';
+    job.lastActivityAt = Date.now();
+    await sendMessage({ chatId: msg.chatId, text: msg.text, files: msg.files || [], agentId: msg.agent, provider: msg.provider, routeProfile: msg.routeProfile, emit, signal: job.controller.signal });
   } catch (e) {
     emit({ type: 'error', text: e.message });
   } finally {
     const done = job;
+    job.phase = 'Guardando cambios';
+    job.lastActivityAt = Date.now();
     const snap = await snaps.after(msg.text);
     if (snap && done.chatId) {
       addChatEntry(done.chatId, { role: 'snapshot', hash: snap.hash, files: snap.files.slice(0, 200) });
@@ -254,7 +280,7 @@ async function runJob(msg) {
 function handleChat(ws) {
   chatClients.add(ws);
   const send = (ev) => { if (ws.readyState === 1) ws.send(JSON.stringify(ev)); };
-  send({ type: 'queue', items: queueView(), running: job ? { chatId: job.chatId, title: job.title } : null });
+  send({ type: 'queue', items: queueView(), running: runningView() });
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }

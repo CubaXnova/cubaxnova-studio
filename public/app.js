@@ -28,7 +28,77 @@ function md(s) {
     const src = img.getAttribute('src');
     if (!/^(https?:|data:|\/api\/files)/i.test(src)) img.src = `/api/files?path=${encodeURIComponent(src)}`;
   }
+  for (const pre of tpl.content.querySelectorAll('pre')) {
+    const code = pre.querySelector('code');
+    if (!code) continue;
+    const codeId = `code-snippet-${++codeSnippetId}`;
+    code.id = codeId;
+
+    const block = document.createElement('div');
+    block.className = 'code-block';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'code-toolbar';
+    const copyButton = document.createElement('button');
+    copyButton.type = 'button';
+    copyButton.className = 'copy-code';
+    copyButton.textContent = 'Copiar código';
+    copyButton.setAttribute('command', '--copy-code');
+    copyButton.setAttribute('commandfor', codeId);
+    const status = document.createElement('span');
+    status.className = 'copy-status';
+    status.setAttribute('role', 'status');
+    toolbar.append(status, copyButton);
+
+    pre.parentNode.insertBefore(block, pre);
+    block.append(toolbar, pre);
+  }
   return tpl.innerHTML;
+}
+
+let codeSnippetId = 0;
+const copyFeedbackTimers = new WeakMap();
+let lastCopyFeedback = '';
+
+function reportCodeCopy(button, copied) {
+  const status = button.parentElement?.querySelector('.copy-status');
+  if (!status) return;
+  clearTimeout(copyFeedbackTimers.get(button));
+  button.removeAttribute('data-copied');
+  button.removeAttribute('data-failed');
+  const baseMessage = copied ? 'Código copiado' : 'No se pudo copiar';
+  status.textContent = baseMessage === lastCopyFeedback ? `${baseMessage}\u00a0` : baseMessage;
+  lastCopyFeedback = baseMessage;
+  button.setAttribute(copied ? 'data-copied' : 'data-failed', '');
+  copyFeedbackTimers.set(button, setTimeout(() => {
+    button.removeAttribute('data-copied');
+    button.removeAttribute('data-failed');
+    status.textContent = '';
+  }, 2200));
+}
+
+async function copyCode(button, target) {
+  const text = target.matches('input, textarea') ? target.value : target.innerText;
+  if (!text.trim()) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    reportCodeCopy(button, true);
+  } catch {
+    reportCodeCopy(button, false);
+  }
+}
+
+if ('CommandEvent' in window) {
+  document.addEventListener('command', (event) => {
+    if (event.command !== '--copy-code' || !event.target || !event.source) return;
+    copyCode(event.source, event.target);
+  }, true);
+} else {
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('button[command=\"--copy-code\"]');
+    if (!button) return;
+    const target = document.getElementById(button.getAttribute('commandfor'));
+    if (target) copyCode(button, target);
+  });
 }
 
 async function api(path, opts = {}) {
@@ -45,6 +115,8 @@ async function api(path, opts = {}) {
 
 let library = { agents: [], skills: [] };
 let provider = store.get('provider') === 'claude' ? 'claude' : 'codex';
+let routeProfile = store.get('routeProfile') === 'freellmapi' ? 'freellmapi' : 'native';
+$('#routeSelect').value = routeProfile;
 let statusInfo = null;
 function renderBrain() {
   const b = $('#brainBtn');
@@ -358,7 +430,7 @@ $('#composer').addEventListener('submit', async (e) => {
   addMsg('user', 'Tú', text || 'Mira los archivos adjuntos.', files);
   pendingSend = true;
   if (VOICE_RE.test(text)) wantVoice = true;
-  ws.send(JSON.stringify({ type: 'send', text, files, chatId, provider, agent: $('#agentSelect').value }));
+  ws.send(JSON.stringify({ type: 'send', text, files, chatId, provider, agent: $('#agentSelect').value, routeProfile }));
   input.value = ''; input.style.height = 'auto';
   attachments = []; renderAttachments();
   setBusy(true);
@@ -450,10 +522,20 @@ function addNote(text) {
 }
 function renderQueue(items, running) {
   const q = $('#queueBox');
-  if (!items.length) { q.classList.add('hidden'); q.innerHTML = ''; }
+  if (!items.length && !running) { q.classList.add('hidden'); q.innerHTML = ''; }
   else {
     q.classList.remove('hidden');
-    q.innerHTML = `<div class="q-title">Cola: ${items.length} tarea${items.length > 1 ? 's' : ''} esperando${running ? ` · ahora: <span class="q-run">${esc(running.title)}</span>` : ''}</div>`
+    const duration = ms => {
+      const sec = Math.max(0, Math.floor(ms / 1000));
+      return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60].map(n => String(n).padStart(2, '0')).join(':');
+    };
+    const elapsed = running?.startedAt ? Date.now() - running.startedAt : 0;
+    const idle = running?.lastActivityAt ? Date.now() - running.lastActivityAt : 0;
+    const monitor = running ? `<div class="q-monitor"><b>${running.cancelling ? 'Cancelando…' : idle >= 120000 ? 'Sin actividad visible' : 'Tarea activa'}</b>
+      · ${esc(running.provider === 'claude' ? 'Claude Code' : 'Codex')} · ${esc(running.routeProfile === 'freellmapi' ? 'FreeLLMAPI' : 'Nativo')}
+      <div>${esc(running.model || 'Predeterminado')} · ${esc(running.phase || 'Ejecutando')}</div>
+      <div>Tiempo: ${duration(elapsed)} · Último evento hace: ${duration(idle)}</div></div>` : '';
+    q.innerHTML = monitor + `<div class="q-title">Cola: ${items.length} tarea${items.length > 1 ? 's' : ''} esperando${running ? ` · ahora: <span class="q-run">${esc(running.title)}</span>` : ''}</div>`
       + items.map((it, i) => `<div class="q-item"><b>${i + 1}.</b><span title="${esc(it.text)}">${esc(it.text)}</span>
         <button class="icon-btn" data-unqueue="${esc(it.id)}" title="Quitar de la cola">✕</button></div>`).join('');
   }
@@ -523,6 +605,13 @@ $('#fileGrid').addEventListener('click', (e) => {
   else window.open(fileUrl(card.dataset.open), '_blank');
 });
 $('#filesReload').addEventListener('click', () => loadFiles(currentDir));
+
+/* ---------------- Ruta del modelo ---------------- */
+$('#routeSelect').addEventListener('change', (e) => {
+  routeProfile = e.target.value === 'freellmapi' ? 'freellmapi' : 'native';
+  store.set('routeProfile', routeProfile);
+  addNote(`Ruta seleccionada: ${routeProfile === 'freellmapi' ? 'FreeLLMAPI' : 'proveedor nativo'}.`);
+});
 
 /* ---------------- Cerebro: Codex o Claude ---------------- */
 $('#brainBtn').addEventListener('click', () => {
@@ -652,7 +741,7 @@ async function loadStatus() {
   const el = $('#status');
   if (!st) return;
   statusInfo = st;
-  el.textContent = `Codex ${st.codexOk ? '✔' : '✘'} · Claude ${st.claudeOk ? '✔' : '✘'}`;
+  el.textContent = `Codex ${st.codexOk ? '✔' : '✘'} · Claude ${st.claudeOk ? '✔' : '✘'} · Gateway ${st.gatewayConfigured ? (st.gatewayOk ? '✔' : '✘') : '—'}`;
   el.title = `Codex: ${st.codex}\nClaude: ${st.claude}\nDirectorio: ${st.workspace}\nPermisos: ${st.sandbox}`;
   el.className = `status ${st.codexOk || st.claudeOk ? 'ok' : 'bad'}`;
   renderBrain();

@@ -85,6 +85,15 @@ textarea { resize: vertical; }
 .msg.sub .body { border-left: 3px solid var(--accent2); }
 .msg.err .body { border-color: var(--danger); color: #ffc2c8; }
 .body p { margin: .4em 0; } .body pre { background: var(--bg); padding: 10px; border-radius: 8px; overflow: auto; }
+.body .code-block { min-width: 0; max-width: 100%; margin: .65em 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.body .code-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 52px; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.body .copy-code { min-inline-size: 44px; min-block-size: 44px; border: 1px solid var(--line); border-radius: 7px; padding: 6px 12px; background: var(--bg3); color: var(--text); cursor: pointer; white-space: nowrap; }
+.body .copy-code:hover, .body .copy-code:focus-visible { border-color: var(--accent2); outline: 2px solid color-mix(in srgb, var(--accent2) 45%, transparent); outline-offset: 1px; }
+.body .copy-code[data-copied] { border-color: var(--accent); color: var(--accent); }
+.body .copy-code[data-failed] { border-color: var(--danger); color: #ffc2c8; }
+.body .copy-status { margin-inline-end: auto; color: var(--muted); font-size: 12px; }
+.body .code-block pre { max-width: 100%; margin: 0; border-radius: 0; white-space: pre; overflow: auto; }
+@media (prefers-reduced-motion: reduce) { .body .copy-code { transition: none; } }
 .body img.preview, .body img { display: block; max-width: min(100%, 360px); margin: 10px 0; border-radius: 8px; background: repeating-conic-gradient(#222 0 25%, #2c2c2c 0 50%) 0 0 / 16px 16px; }
 .body a { color: var(--accent2); }
 .body code { font-family: var(--mono); font-size: 12.5px; }
@@ -132,6 +141,7 @@ textarea { resize: vertical; }
 .queue .q-item { display: flex; gap: 8px; align-items: center; }
 .queue .q-item span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .queue .q-run { color: var(--accent); }
+.queue .q-monitor { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; padding: 3px 0; }
 
 /* Telegram */
 .steps { margin: 0; padding-left: 18px; }
@@ -174,10 +184,12 @@ textarea { resize: vertical; }
 
 /* Barra de escribir en el móvil: texto arriba a lo ancho, botones abajo */
 #attachBtn { grid-area: attach; } #micBtn { grid-area: mic; } #input { grid-area: input; }
-#stop { grid-area: stop; } #send { grid-area: send; } #brainBtn { grid-area: brain; }
+#stop { grid-area: stop; } #send { grid-area: send; } #brainBtn { grid-area: brain; } #routeSelect { grid-area: route; }
 .btn.brain { font-size: 13px; padding: 6px 10px; align-self: flex-end; white-space: nowrap; }
 .btn.brain.claude { border-color: #d97757; color: #f0a585; }
 .btn.brain.codex { border-color: var(--accent2); color: #8fbcff; }
+.route-select { min-height: 40px; width: 100%; max-width: 145px; min-width: 0; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg3); color: var(--text); font-size: 13px; }
+.route-select:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
 /* Foto / deshacer */
 .snap { align-self: center; max-width: 860px; width: 100%; font-size: 13px; border: 1px solid var(--line); background: var(--bg2); border-radius: var(--radius); padding: 8px 12px; display: grid; gap: 6px; }
 .snap .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -189,19 +201,22 @@ textarea { resize: vertical; }
   .composer {
     display: grid; gap: 8px; padding: 8px 10px 10px;
     grid-template-columns: auto auto 1fr auto auto;
-    grid-template-columns: auto auto auto 1fr auto auto;
-    grid-template-areas: "input input input input input input" "attach mic brain . stop send";
+    grid-template-columns: auto auto auto minmax(90px, 1fr);
+    grid-template-areas: "input input input input" "attach mic brain route" "stop stop send send";
     align-items: center;
   }
   .composer textarea { min-height: 44px; font-size: 16px; }
   .composer .btn { padding: 8px 14px; font-size: 14px; white-space: nowrap; }
   .composer .btn.icon { padding: 6px 10px; font-size: 18px; align-self: center; }
+.composer #stop, .composer #send { justify-self: end; }
+.composer #routeSelect { max-width: 145px; }
   .attach-row { padding: 8px 10px 0; }
 }
 @media (max-width: 400px) {
   .topbar { gap: 8px; padding: 8px 10px; }
   .brand { font-size: 13px; gap: 6px; }
   .agent-pick select { max-width: 120px; padding: 4px 6px; }
+.composer #routeSelect { max-width: 120px; padding: 6px 4px; font-size: 12px; }
 }
 
 .check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
