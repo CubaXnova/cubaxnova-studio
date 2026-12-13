@@ -216,3 +216,11 @@ textarea { resize: vertical; }
 .team b { font-size: 13.5px; }
 .team .desc { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
 .items .more { color: var(--muted); font-size: 12px; text-align: center; padding: 6px; }
+
+/* Modo "pregúntame antes" */
+.permiso { align-self: center; max-width: 860px; width: 100%; font-size: 13px; border: 1px solid var(--warn); background: var(--bg2); border-radius: var(--radius); padding: 10px 12px; display: grid; gap: 6px; }
+.permiso pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-family: var(--mono); font-size: 12px; }
+.permiso .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.permiso.ok { border-color: var(--accent); opacity: .75; }
+.permiso.no { border-color: var(--danger); opacity: .75; }
+.permiso .danger-btn { border-color: var(--danger); }

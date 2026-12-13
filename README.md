@@ -25,6 +25,21 @@ Además:
 
 En el ordenador ves los paneles a la vez; en el móvil cambias entre ellos con la barra de abajo.
 
+## 🛑 Modo "pregúntame antes"
+
+Viene **activado**. Antes de un comando peligroso, la IA (Codex o Claude) se para y te pregunta en el chat; tú pulsas **Permitir** o **No**. Te avisa al móvil y por Telegram si los tienes configurados. Si no contestas en 15 minutos, el comando **no** se ejecuta.
+
+Pregunta antes de:
+- `git push`, `git reset --hard`, `git clean`, `git checkout .`, borrar ramas;
+- borrar carpetas (`rm -r`) **fuera** del directorio de trabajo (dentro no pregunta: ↶ Deshacer lo recupera);
+- salir a otras máquinas: `ssh`, `scp`, `rsync`, `sftp`;
+- bases de datos: `mysql`, `mariadb`, `psql`, `redis-cli`, `mongosh`;
+- `crontab` y `systemctl`.
+
+Se apaga en **Chats → 🛑 Pregúntame antes**. Es un cinturón de seguridad contra errores de la IA, no un muro: el muro es el aislamiento de systemd (ver *Seguridad*). Funciona con `CODEX_SANDBOX=danger-full-access` (lo normal en el VPS); con la caja propia de Codex la red está cortada y esos comandos simplemente se rechazan.
+
+Cómo está hecho: `scripts/guardia/` tiene un "guardia" con el nombre de cada comando vigilado, que va delante en el PATH de la IA (no en tu terminal). Si el comando es peligroso, pregunta a Studio por `/interno/permiso` (solo desde el propio servidor y con un pase secreto en `data/guardia.pase`).
+
 ## Cómo funcionan los subagentes
 
 1. El **agente principal** (por defecto *Orquestador*) recibe tu mensaje y la lista de subagentes activos.

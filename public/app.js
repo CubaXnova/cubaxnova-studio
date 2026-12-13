@@ -323,6 +323,9 @@ function connectChat() {
       if (!pendingSend) return;
       pendingSend = false; chatId = ev.chatId; store.set('chatId', chatId); return;
     }
+    // Las preguntas de permiso se enseñan siempre, aunque estés mirando otro chat: la tarea está parada esperándote.
+    if (ev.type === 'permiso') { addPermiso(ev); return; }
+    if (ev.type === 'permiso-resuelto') { permisoResuelto(ev); return; }
     if (ev.chatId && ev.chatId !== chatId) return; // es de otro chat
     if (ev.type === 'running') { setBusy(true); thinkingEl.textContent = 'Trabajando (sigue en el servidor)'; box.appendChild(thinkingEl); scroll(); }
     else if (ev.type === 'turn') { activity = null; items.clear(); thinkingEl.textContent = `${ev.name} trabajando`; box.appendChild(thinkingEl); scroll(); }
@@ -467,6 +470,39 @@ function renderQueue(items, running) {
   $('#send').textContent = running ? 'A la cola' : 'Enviar';
   $('#send').classList.remove('hidden');
 }
+/* ---------------- Modo "pregúntame antes" ---------------- */
+const permisoEls = new Map();
+const MOTIVO = { si: '✔ Permitido', no: '✘ No permitido', tiempo: '⌛ Sin respuesta en 15 min: no se ejecutó', detenido: '■ Tarea detenida: no se ejecutó' };
+function addPermiso(p) {
+  if (permisoEls.get(p.id)?.isConnected) return; // si cambiaste de chat, la tarjeta se vuelve a pintar
+  clearEmpty();
+  const el = document.createElement('div');
+  el.className = 'permiso';
+  const otro = p.chatId && p.chatId !== chatId ? '<span class="muted tiny">(de otro chat)</span>' : '';
+  el.innerHTML = `<div class="row"><b>🛑 La IA pide permiso</b> ${otro}</div>
+    <pre>${esc(p.cmd)}</pre><div class="muted tiny">en ${esc(p.cwd)}</div>
+    <div class="row acts"><button class="btn small danger-btn" data-ok="1">Permitir</button><button class="btn small" data-ok="0">No</button></div>`;
+  el.addEventListener('click', (e) => {
+    const ok = e.target.dataset?.ok;
+    if (ok == null || ws?.readyState !== 1) return;
+    el.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    ws.send(JSON.stringify({ type: 'permiso', id: p.id, ok: ok === '1' }));
+  });
+  permisoEls.set(p.id, el);
+  box.appendChild(el); scroll();
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    try { new Notification('🛑 Studio pide permiso', { body: p.cmd.slice(0, 120) }); } catch { /* sin avisos */ }
+  }
+}
+function permisoResuelto(ev) {
+  const el = permisoEls.get(ev.id);
+  if (!el) return;
+  el.classList.add(ev.ok ? 'ok' : 'no');
+  const acts = el.querySelector('.acts');
+  if (acts) acts.outerHTML = `<div class="muted tiny">${MOTIVO[ev.motivo] || (ev.ok ? MOTIVO.si : MOTIVO.no)}</div>`;
+  permisoEls.delete(ev.id);
+}
+
 $('#queueBox').addEventListener('click', (e) => {
   const id = e.target.dataset.unqueue;
   if (id && ws?.readyState === 1) ws.send(JSON.stringify({ type: 'unqueue', id }));
@@ -481,7 +517,12 @@ async function loadSettings() {
   $('#tgState').classList.toggle('ok', st.telegramConfigured);
   $('#tgToken').placeholder = st.telegramToken || 'Token del bot (123456:ABC…)';
   $('#tgMode').value = st.notifyOn;
+  $('#askBefore').checked = st.askBefore !== false;
 }
+$('#askBefore').addEventListener('change', async (e) => {
+  try { await api('/settings', { method: 'POST', body: { askBefore: e.target.checked } }); addNote(e.target.checked ? '🛑 Modo "pregúntame antes" activado: se aplica desde la próxima tarea.' : '⚠ Modo "pregúntame antes" apagado: la IA ejecutará todo sin preguntar.'); }
+  catch (err) { alert(err.message); e.target.checked = !e.target.checked; }
+});
 $('#tgSave').addEventListener('click', async () => {
   try { await api('/settings', { method: 'POST', body: { telegramToken: $('#tgToken').value.trim() } }); $('#tgToken').value = ''; tgMsg('Token guardado. Ahora escríbele "hola" a tu bot y pulsa Detectar.', true); loadSettings(); }
   catch (err) { tgMsg(err.message); }

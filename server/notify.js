@@ -23,6 +23,7 @@ export function publicSettings() {
     telegramChatId: s.telegramChatId || '',
     notifyOn: s.notifyOn || 'all', // all | errors | off
     pushDevices: (s.pushSubs || []).length,
+    askBefore: s.askBefore !== false, // modo "pregúntame antes" (por defecto activo)
   };
 }
 

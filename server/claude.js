@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { config, ROOT, safeEnv } from './config.js';
+import { entornoGuardia } from './permisos.js';
 
 export function claudeBin() {
   if (config.claudeBin) return config.claudeBin;
@@ -51,7 +52,7 @@ export function runClaude({ prompt, threadId, onItem, signal, images = [] }) {
   if (threadId) args.push('--resume', threadId);
 
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { cwd: config.workspaceDir, env: claudeEnv(), detached: true });
+    const child = spawn(bin, args, { cwd: config.workspaceDir, env: { ...claudeEnv(), ...entornoGuardia() }, detached: true });
     let buf = ''; let stderr = ''; let sid = threadId || null; let text = ''; let error = null;
     const pending = new Map();
     const kill = () => { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* ya terminó */ } };
