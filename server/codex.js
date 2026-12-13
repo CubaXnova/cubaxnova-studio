@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { config, ROOT, safeEnv } from './config.js';
 import { listAgents, getAgent } from './library.js';
 import { runClaude } from './claude.js';
+import { entornoGuardia } from './permisos.js';
 
 const CHATS_DIR = path.join(config.dataDir, 'chats');
 const MAX_ROUNDS = 2;
@@ -24,6 +25,11 @@ function codexBin() {
 
 export function codexEnv() {
   return safeEnv({ HOME: config.agentHome, CODEX_HOME: path.join(config.agentHome, '.codex') });
+}
+
+/** Entorno de la IA cuando trabaja: igual que codexEnv más los guardias del modo "pregúntame antes". */
+export function codexRunEnv() {
+  return { ...codexEnv(), ...entornoGuardia() };
 }
 
 // Imágenes que crea Codex (imagegen) se guardan en su carpeta interna. Tras cada turno, las nuevas se copian a
@@ -71,7 +77,7 @@ export function runCodex({ prompt, threadId, onItem, signal, images = [] }) {
       try { generated = newGeneratedImages(started); } catch { /* sin imágenes */ }
       resolveRaw({ ...r, generated });
     };
-    const child = spawn(codexBin(), args, { cwd: config.workspaceDir, env: codexEnv(), detached: true });
+    const child = spawn(codexBin(), args, { cwd: config.workspaceDir, env: codexRunEnv(), detached: true });
     let buf = '';
     let stderr = '';
     let tid = threadId || null;

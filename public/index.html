@@ -119,6 +119,13 @@
               <p id="pushMsg" class="tiny"></p>
             </div>
           </details>
+          <details class="form-box" id="askBox" open>
+            <summary>🛑 Pregúntame antes</summary>
+            <div class="stack">
+              <label class="check"><input type="checkbox" id="askBefore" checked> La IA me pide permiso antes de comandos peligrosos</label>
+              <p class="muted tiny">Pregunta antes de <code>git push</code>, <code>git reset --hard</code>, borrar carpetas fuera del directorio de trabajo, <code>ssh</code>/<code>scp</code>/<code>rsync</code>, bases de datos (<code>mysql</code>, <code>psql</code>, <code>redis-cli</code>…), <code>crontab</code> y <code>systemctl</code>. Si no contestas en 15 minutos, no se ejecuta. Te avisa al móvil y por Telegram si los tienes activados.</p>
+            </div>
+          </details>
           <details class="form-box" id="tgBox">
             <summary>🔔 Avisos por Telegram <span id="tgState" class="badge">sin configurar</span></summary>
             <div class="stack">

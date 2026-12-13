@@ -19,3 +19,5 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
 - Nunca subas `.env`, `data/` ni `workspace/`.
 - Comprueba con `node --check server/*.js` y arrancando `npm run dev` antes de dar algo por terminado.
 - Commits en formato Conventional Commits.
+- Pruebas: `npm test`. Si cambias `scripts/guardia/` (modo "pregúntame antes"), añade el caso a `test/permisos.test.js`.
+- `/interno/permiso` es la única ruta fuera de `/api`: solo loopback, sin `X-Forwarded-For` y con el pase de `data/guardia.pase`.

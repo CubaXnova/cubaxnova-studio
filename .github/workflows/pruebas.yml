@@ -34,4 +34,5 @@ jobs:
           for i in $(seq 1 20); do curl -fs http://127.0.0.1:7860/api/me && break; sleep 1; done
           curl -fsI http://127.0.0.1:7860/ | grep -i "content-security-policy"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7860/api/library)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:7860/interno/permiso)" = 403
           kill $PID

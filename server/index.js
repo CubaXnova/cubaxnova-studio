@@ -14,6 +14,7 @@ import * as snaps from './snapshots.js';
 import { attachTerminal } from './terminal.js';
 import crypto from 'node:crypto';
 import * as notify from './notify.js';
+import * as permisos from './permisos.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -40,6 +41,19 @@ app.use('/vendor/xterm', vendor('@xterm/xterm'));
 app.use('/vendor/xterm-fit', vendor('@xterm/addon-fit'));
 app.use('/vendor/marked', vendor('marked'));
 app.use('/vendor/dompurify', vendor('dompurify'));
+
+// El guardia del modo "pregúntame antes" pregunta aquí. Solo desde el propio servidor, sin pasar por nginx,
+// y con el pase secreto de data/guardia.pase. La respuesta tarda lo que tardes tú en contestar (máx. 15 min).
+app.post('/interno/permiso', express.json({ limit: '16kb' }), async (req, res) => {
+  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  if (!local || req.headers['x-forwarded-for'] || !permisos.paseValido(req.headers['x-studio-pase'])) {
+    return res.status(403).json({ ok: false });
+  }
+  let cerrado = false;
+  res.on('close', () => { cerrado = true; });
+  const ok = await permisos.pedir({ cmd: req.body?.cmd, cwd: req.body?.cwd, chatId: job?.chatId || null });
+  if (!cerrado) res.json({ ok });
+});
 
 app.post('/api/login', login);
 app.post('/api/logout', logout);
@@ -120,6 +134,7 @@ api.post('/upload', express.raw({ type: () => true, limit: '25mb' }), wrap((req)
 api.get('/settings', wrap(() => notify.publicSettings()));
 api.post('/settings', wrap((req) => {
   const b = req.body || {};
+  if (typeof b.askBefore === 'boolean') notify.saveSettings({ askBefore: b.askBefore });
   if (b.telegramToken) notify.setToken(b.telegramToken);
   if (b.notifyOn && ['all', 'errors', 'off'].includes(b.notifyOn)) notify.saveSettings({ notifyOn: b.notifyOn });
   if (b.clearTelegram) notify.saveSettings({ telegramToken: '', telegramChatId: '' });
@@ -175,6 +190,8 @@ api.post('/undo', wrap(async (req) => {
 app.use('/api', api);
 
 const server = http.createServer(app);
+// Las preguntas del modo "pregúntame antes" pueden esperar hasta 15 min (Node corta a los 5 por defecto).
+server.requestTimeout = permisos.ESPERA_MS + 60_000;
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
 
 server.on('upgrade', (req, socket, head) => {
@@ -289,7 +306,8 @@ function handleChat(ws) {
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
-    if (msg.type === 'stop') { job?.controller.abort(); return; }
+    if (msg.type === 'stop') { permisos.cancelarTodos(); job?.controller.abort(); return; }
+    if (msg.type === 'permiso') { permisos.resolver(String(msg.id || ''), msg.ok === true); return; }
     if (msg.type === 'unqueue') { queue = queue.filter((q) => q.id !== msg.id || q.id === job?.id); saveQueue(); broadcastQueue(); return; }
     if (msg.type === 'attach') {
       // Al (re)conectar: si hay una tarea en marcha en este chat, se reenvía su estado.
@@ -297,6 +315,7 @@ function handleChat(ws) {
         send({ type: 'running', chatId: job.chatId });
         for (const ev of job.live) send(ev);
       } else send({ type: 'idle', chatId: msg.chatId || null, quiet: true });
+      for (const p of permisos.listaPendientes()) send({ type: 'permiso', ...p });
       return;
     }
     if (msg.type !== 'send') return;
@@ -312,6 +331,16 @@ function handleChat(ws) {
   });
   ws.on('close', () => chatClients.delete(ws)); // cerrar la página ya NO cancela la tarea
 }
+
+// Preguntas del modo "pregúntame antes": se enseñan en el chat y, si no estás mirando, te avisan al móvil/Telegram.
+permisos.alAvisar((ev) => {
+  broadcast(ev);
+  if (ev.type === 'permiso') {
+    const texto = `La IA pide permiso para: ${ev.cmd}`;
+    notify.sendPush({ title: '🛑 Studio pide permiso', body: texto, url: ev.chatId ? `/?chat=${ev.chatId}` : '/' }).catch(() => {});
+    if (notify.getSettings().notifyOn !== 'off') notify.sendTelegram(`🛑 ${texto}\n\nEntra en Studio para permitirlo o no (espera 15 min).`).catch(() => {});
+  }
+});
 
 // Si quedaron tareas en la cola (p. ej. tras actualizar Studio), se retoman solas.
 setTimeout(runNext, 3000);
