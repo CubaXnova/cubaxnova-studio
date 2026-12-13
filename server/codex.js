@@ -9,10 +9,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { watchAgent } from './agent-watchdog.js';
 import { config, ROOT, safeEnv } from './config.js';
 import { listAgents, getAgent } from './library.js';
 import { runClaude } from './claude.js';
-import { entornoGuardia } from './permisos.js';
+import { entornoGuardia, hayPendientes } from './permisos.js';
 
 const CHATS_DIR = path.join(config.dataDir, 'chats');
 const MAX_ROUNDS = 2;
@@ -57,13 +58,26 @@ function newGeneratedImages(since) {
 }
 
 /** Ejecuta un turno de Codex. Devuelve { threadId, text, error, generated }. */
-export function runCodex({ prompt, threadId, onItem, signal, images = [] }) {
+export function runCodex({ prompt, threadId, onItem, signal, images = [], routeProfile = 'native' }) {
+  if (signal?.aborted) return Promise.resolve({ threadId, text: '', generated: [], error: 'Detenido' });
   // En el VPS la caja la pone systemd; ahí desactivamos del todo la de Codex (bwrap no funciona en Ubuntu reciente).
   const sandbox = config.codexSandbox === 'danger-full-access'
     ? ['--dangerously-bypass-approvals-and-sandbox']
     : ['-c', `sandbox_mode="${config.codexSandbox}"`];
   const common = ['--json', '--skip-git-repo-check', ...sandbox];
-  if (config.codexModel) common.push('-m', config.codexModel);
+  if (routeProfile === 'freellmapi') {
+    if (!config.freellmapiApiKey) return Promise.resolve({ threadId, text: '', error: 'FreeLLMAPI no está configurado: falta FREELLMAPI_API_KEY.' });
+    common.push(
+      '-c', `model=${JSON.stringify(config.freellmapiCodexModel)}`,
+      '-c', 'model_provider="freellmapi"',
+      '-c', 'model_providers.freellmapi.name="FreeLLMAPI"',
+      '-c', `model_providers.freellmapi.base_url=${JSON.stringify(`${config.freellmapiUrl}/v1`)}`,
+      '-c', 'model_providers.freellmapi.wire_api="responses"',
+      '-c', 'model_providers.freellmapi.env_key="FREELLMAPI_API_KEY"',
+      '-c', 'model_providers.freellmapi.requires_openai_auth=false',
+      '-c', `model_providers.freellmapi.model_catalog_url=${JSON.stringify(`${config.freellmapiUrl}/v1/codex/models`)}`,
+    );
+  } else if (config.codexModel) common.push('-m', config.codexModel);
   // Imágenes adjuntas: Codex las "ve". Se usa --image=RUTA para que cada flag tome exactamente un valor.
   for (const img of images) common.push(`--image=${img}`);
   const args = threadId
@@ -77,14 +91,18 @@ export function runCodex({ prompt, threadId, onItem, signal, images = [] }) {
       try { generated = newGeneratedImages(started); } catch { /* sin imágenes */ }
       resolveRaw({ ...r, generated });
     };
-    const child = spawn(codexBin(), args, { cwd: config.workspaceDir, env: codexRunEnv(), detached: true });
+    const child = spawn(codexBin(), args, {
+      cwd: config.workspaceDir,
+      env: { ...codexRunEnv(), ...(routeProfile === 'freellmapi' ? { FREELLMAPI_API_KEY: config.freellmapiApiKey } : {}) },
+      detached: true,
+    });
     let buf = '';
     let stderr = '';
     let tid = threadId || null;
     let text = '';
     let error = null;
-    const kill = () => { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* ya terminó */ } };
-    signal?.addEventListener('abort', kill, { once: true });
+    const watchdog = watchAgent(child, { signal, idleMs: config.agentIdleMs, maxMs: config.agentMaxMs, enPausa: hayPendientes });
+    child.stdin.on('error', () => { /* proceso cerrado */ });
 
     child.stdout.on('data', (chunk) => {
       buf += chunk;
@@ -95,6 +113,7 @@ export function runCodex({ prompt, threadId, onItem, signal, images = [] }) {
         if (!line) continue;
         let ev;
         try { ev = JSON.parse(line); } catch { continue; }
+        watchdog.touch();
         if (ev.type === 'thread.started') tid = ev.thread_id;
         else if (ev.type === 'item.started' || ev.type === 'item.updated' || ev.type === 'item.completed') {
           const it = ev.item || {};
@@ -105,10 +124,10 @@ export function runCodex({ prompt, threadId, onItem, signal, images = [] }) {
       }
     });
     child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-    child.on('error', (e) => resolve({ threadId: tid, text, error: e.code === 'ENOENT' ? 'No encuentro Codex. Ejecuta: npm install' : e.message }));
+    child.on('error', (e) => { watchdog.dispose(); resolve({ threadId: tid, text, error: e.code === 'ENOENT' ? 'No encuentro Codex. Ejecuta: npm install' : e.message }); });
     child.on('close', (code) => {
-      signal?.removeEventListener('abort', kill);
-      if (signal?.aborted) error = 'Detenido';
+      const stopReason = watchdog.dispose();
+      if (stopReason || signal?.aborted) error = stopReason || 'Detenido';
       else if (code !== 0 && !error) error = stderr.trim().split('\n').slice(-3).join('\n') || `Codex terminó con código ${code}`;
       resolve({ threadId: tid, text, error });
     });
@@ -204,8 +223,9 @@ export function deleteChat(id) { if (/^[a-f0-9-]{36}$/.test(id)) fs.rmSync(path.
  */
 export const PROVIDERS = { codex: 'Codex', claude: 'Claude' };
 
-export async function sendMessage({ chatId, text, agentId, emit, signal, files = [], provider = 'codex' }) {
+export async function sendMessage({ chatId, text, agentId, emit, signal, files = [], provider = 'codex', routeProfile = 'native' }) {
   if (!PROVIDERS[provider]) provider = 'codex';
+  if (!['native', 'freellmapi'].includes(routeProfile)) routeProfile = 'native';
   const runAgent = provider === 'claude' ? runClaude : runCodex;
   let chat = chatId && loadChat(chatId);
   if (!chat) chat = { id: crypto.randomUUID(), title: text.slice(0, 60), threadId: null, agentId: null, messages: [] };
@@ -225,16 +245,17 @@ export async function sendMessage({ chatId, text, agentId, emit, signal, files =
 
   // Si cambia el agente principal se empieza un hilo nuevo de Codex con sus instrucciones.
   // Si cambia el agente o el cerebro (Codex/Claude) se empieza un hilo nuevo.
-  let threadId = chat.agentId === principal.id && (chat.provider || 'codex') === provider ? chat.threadId : null;
+  let threadId = chat.agentId === principal.id && (chat.provider || 'codex') === provider && (chat.routeProfile || 'native') === routeProfile ? chat.threadId : null;
   let prompt = threadId ? text : `${principalPrompt(principal, team)}\n\n# Mensaje del usuario\n${text}`;
 
   for (let round = 0; round <= MAX_ROUNDS; round++) {
     emit({ type: 'turn', agent: principal.id, name: `${principal.name} · ${PROVIDERS[provider]}` });
-    const r = await runAgent({ prompt, threadId, signal, images: round === 0 ? images : [], onItem: (item) => emit({ type: 'item', agent: principal.id, item }) });
+    const r = await runAgent({ prompt, threadId, signal, images: round === 0 ? images : [], routeProfile, onItem: (item) => emit({ type: 'item', agent: principal.id, item }) });
     threadId = r.threadId;
     chat.threadId = threadId;
     chat.agentId = principal.id;
     chat.provider = provider;
+    chat.routeProfile = routeProfile;
     if (r.error) {
       chat.messages.push({ role: 'error', text: r.error, at: Date.now() });
       saveChat(chat);
@@ -259,7 +280,7 @@ export async function sendMessage({ chatId, text, agentId, emit, signal, files =
       const sub = getAgent(d.id);
       chat.messages.push({ role: 'delegation', agent: d.id, text: d.task, at: Date.now() });
       emit({ type: 'delegation', from: principal.id, agent: d.id, name: sub.name, task: d.task });
-      const sr = await runAgent({ prompt: subagentPrompt(sub, d.task), signal, onItem: (item) => emit({ type: 'item', agent: d.id, item }) });
+      const sr = await runAgent({ prompt: subagentPrompt(sub, d.task), signal, routeProfile, onItem: (item) => emit({ type: 'item', agent: d.id, item }) });
       let out = sr.error ? `ERROR: ${sr.error}` : sr.text;
       if (sr.generated?.length) out += `\n\n${sr.generated.map((g) => `![imagen generada](${g})`).join('\n')}`;
       chat.messages.push({ role: 'subagent', agent: d.id, text: out, at: Date.now() });

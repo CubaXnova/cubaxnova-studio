@@ -93,6 +93,9 @@ export function resolver(id, ok, motivo = ok ? 'si' : 'no') {
 }
 
 /** Al pulsar Detener se rechaza todo lo que estuviera esperando. */
+/** ¿Hay alguna pregunta esperando tu respuesta? (el vigilante no corta la tarea mientras tanto) */
+export function hayPendientes() { return pendientes.size > 0; }
+
 export function cancelarTodos() {
   for (const id of [...pendientes.keys()]) resolver(id, false, 'detenido');
 }

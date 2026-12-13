@@ -3,8 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { watchAgent } from './agent-watchdog.js';
 import { config, ROOT, safeEnv } from './config.js';
-import { entornoGuardia } from './permisos.js';
+import { entornoGuardia, hayPendientes } from './permisos.js';
 
 export function claudeBin() {
   if (config.claudeBin) return config.claudeBin;
@@ -17,8 +18,15 @@ export function claudeBin() {
   return null;
 }
 
-export function claudeEnv() {
-  return safeEnv({ HOME: config.agentHome });
+export function claudeEnv(routeProfile = 'native') {
+  const env = safeEnv({ HOME: config.agentHome });
+  if (routeProfile === 'freellmapi') {
+    delete env.ANTHROPIC_API_KEY;
+    env.ANTHROPIC_BASE_URL = config.freellmapiUrl;
+    env.ANTHROPIC_AUTH_TOKEN = config.freellmapiApiKey;
+    env.CLAUDE_CODE_AUTO_MODE_SERVER = '0';
+  }
+  return env;
 }
 
 const short = (v, n = 3000) => (typeof v === 'string' ? v : Array.isArray(v) ? v.map((x) => x.text || '').join('\n') : JSON.stringify(v ?? '')).slice(-n);
@@ -40,7 +48,11 @@ function toItem(tu) {
 }
 
 /** Ejecuta un turno con Claude Code. Devuelve { threadId, text, error, generated: [] }. */
-export function runClaude({ prompt, threadId, onItem, signal, images = [] }) {
+export function runClaude({ prompt, threadId, onItem, signal, images = [], routeProfile = 'native' }) {
+  if (signal?.aborted) return Promise.resolve({ threadId, text: '', generated: [], error: 'Detenido' });
+  if (routeProfile === 'freellmapi' && !config.freellmapiApiKey) {
+    return Promise.resolve({ threadId, text: '', generated: [], error: 'FreeLLMAPI no está configurado: falta FREELLMAPI_API_KEY.' });
+  }
   const bin = claudeBin();
   if (!bin) {
     return Promise.resolve({ threadId, text: '', generated: [], error: 'No encuentro Claude Code en el servidor. Instálalo o pon su ruta en CLAUDE_BIN dentro de .env' });
@@ -48,15 +60,16 @@ export function runClaude({ prompt, threadId, onItem, signal, images = [] }) {
   if (images.length) prompt += `\n\n[Imágenes adjuntas: ábrelas con la herramienta Read para verlas: ${images.join(', ')}]`;
   const args = ['-p', '--output-format', 'stream-json', '--verbose',
     '--permission-mode', config.codexSandbox === 'danger-full-access' ? 'bypassPermissions' : 'acceptEdits'];
-  if (config.claudeModel) args.push('--model', config.claudeModel);
+  const selectedModel = routeProfile === 'freellmapi' ? config.freellmapiClaudeModel : config.claudeModel;
+  if (selectedModel) args.push('--model', selectedModel);
   if (threadId) args.push('--resume', threadId);
 
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { cwd: config.workspaceDir, env: { ...claudeEnv(), ...entornoGuardia() }, detached: true });
+    const child = spawn(bin, args, { cwd: config.workspaceDir, env: { ...claudeEnv(routeProfile), ...entornoGuardia() }, detached: true });
     let buf = ''; let stderr = ''; let sid = threadId || null; let text = ''; let error = null;
     const pending = new Map();
-    const kill = () => { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* ya terminó */ } };
-    signal?.addEventListener('abort', kill, { once: true });
+    const watchdog = watchAgent(child, { signal, idleMs: config.agentIdleMs, maxMs: config.agentMaxMs, enPausa: hayPendientes });
+    child.stdin.on('error', () => { /* proceso cerrado */ });
 
     child.stdout.on('data', (chunk) => {
       buf += chunk;
@@ -67,6 +80,7 @@ export function runClaude({ prompt, threadId, onItem, signal, images = [] }) {
         if (!line) continue;
         let ev;
         try { ev = JSON.parse(line); } catch { continue; }
+        watchdog.touch();
         if (ev.session_id) sid = ev.session_id;
         if (ev.type === 'assistant') {
           for (const c of ev.message?.content || []) {
@@ -90,10 +104,10 @@ export function runClaude({ prompt, threadId, onItem, signal, images = [] }) {
       }
     });
     child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-    child.on('error', (e) => resolve({ threadId: sid, text, generated: [], error: e.message }));
+    child.on('error', (e) => { watchdog.dispose(); resolve({ threadId: sid, text, generated: [], error: e.message }); });
     child.on('close', (code) => {
-      signal?.removeEventListener('abort', kill);
-      if (signal?.aborted) error = 'Detenido';
+      const stopReason = watchdog.dispose();
+      if (stopReason || signal?.aborted) error = stopReason || 'Detenido';
       else if (code !== 0 && !error) error = stderr.trim().split('\n').slice(-3).join('\n') || `Claude terminó con código ${code}`;
       if (/not logged in|please run \/login|invalid api key|authentication/i.test(error || '')) {
         error = 'Claude Code no tiene sesión iniciada para Studio. En la terminal de Studio ejecuta: npm run claude-login';

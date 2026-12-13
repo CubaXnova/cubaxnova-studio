@@ -10,7 +10,7 @@ import { config } from './config.js';
 
 const run = promisify(execFile);
 const git = async (...args) => (await run('git', ['-C', config.workspaceDir, '-c', 'user.name=CubaXnova Studio',
-  '-c', 'user.email=studio@localhost', '-c', 'core.quotepath=false', ...args], { maxBuffer: 20 << 20 })).stdout.trim();
+  '-c', 'user.email=studio@localhost', '-c', 'core.quotepath=false', ...args], { maxBuffer: 20 << 20, timeout: 120000, killSignal: 'SIGTERM' })).stdout.trim();
 
 async function ensureRepo() {
   if (!fs.existsSync(path.join(config.workspaceDir, '.git'))) await git('init', '-q');

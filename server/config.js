@@ -17,6 +17,11 @@ if (fs.existsSync(envFile)) {
 const env = process.env;
 const DATA_DIR = path.resolve(ROOT, env.STUDIO_DATA_DIR || 'data');
 
+const boundedMs = (value, fallback, min, max) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= min && n <= max ? Math.floor(n) : fallback;
+};
+
 export const config = {
   host: env.STUDIO_HOST || '127.0.0.1', // solo local por defecto: se entra por túnel SSH o proxy con HTTPS
   port: Number(env.STUDIO_PORT || 7860),
@@ -30,13 +35,19 @@ export const config = {
   claudeBin: env.CLAUDE_BIN || '',
   claudeModel: env.CLAUDE_MODEL || '',
   codexModel: env.CODEX_MODEL || '',
+  freellmapiUrl: (env.FREELLMAPI_URL || 'http://127.0.0.1:3002').replace(/\/$/, ''),
+  freellmapiApiKey: env.FREELLMAPI_API_KEY || '',
+  freellmapiCodexModel: env.FREELLMAPI_CODEX_MODEL || 'auto',
+  freellmapiClaudeModel: env.FREELLMAPI_CLAUDE_MODEL || '',
   codexSandbox: env.CODEX_SANDBOX || 'workspace-write', // read-only | workspace-write | danger-full-access
   maxDelegations: Number(env.STUDIO_MAX_DELEGATIONS || 3),
+  agentIdleMs: boundedMs(env.STUDIO_AGENT_IDLE_MS, 300000, 30000, 3600000),
+  agentMaxMs: boundedMs(env.STUDIO_AGENT_MAX_MS, 3600000, 60000, 14400000),
   shell: env.STUDIO_SHELL || env.SHELL || '/bin/bash',
 };
 
 // Entorno para la IA y la terminal: el de Studio SIN sus secretos (la contraseña de la web no debe llegar a la IA).
-const SECRET_VARS = new Set(['STUDIO_PASSWORD']);
+const SECRET_VARS = new Set(['STUDIO_PASSWORD', 'FREELLMAPI_API_KEY']);
 export function safeEnv(extra = {}) {
   const out = {};
   for (const [k, v] of Object.entries(process.env)) if (!SECRET_VARS.has(k)) out[k] = v;
