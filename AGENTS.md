@@ -20,8 +20,8 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
 - `STUDIO_AGENT_IDLE_MS` (300000 por defecto) limita la ausencia de eventos JSON válidos; `STUDIO_AGENT_MAX_MS` (3600000) limita cada turno incluso si emite eventos. Ambos se configuran en el entorno del servidor.
 - El monitor WebSocket muestra fase, ruta, modelo configurado, tiempo transcurrido y último evento visible; el modelo real de un router automático puede diferir.
 - La cancelación escala de SIGTERM a SIGKILL tras cinco segundos si no termina el grupo. No cancela otras aplicaciones ni revierte archivos ya escritos.
-- Pruebas reproducibles: `node scripts/test-agent-watchdog.mjs`. Requiere Linux/macOS por los grupos de procesos POSIX.
-- Cambios preparados el 26-11-2026; validar el panel y la ejecución real después del reinicio autorizado del servicio.
+- Mientras la IA espera tu permiso (modo "pregúntame antes"), la inactividad no corta la tarea; el límite total sí.
+- Pruebas: `test/vigilante.test.js` (requiere Linux/macOS por los grupos de procesos POSIX).
 
 ## Reglas
 - Español en la interfaz, comentarios y documentación.
@@ -32,3 +32,5 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
 - Nunca subas `.env`, `data/` ni `workspace/`.
 - Comprueba con `node --check server/*.js` y arrancando `npm run dev` antes de dar algo por terminado.
 - Commits en formato Conventional Commits.
+- Pruebas: `npm test`. Si cambias `scripts/guardia/` (modo "pregúntame antes"), añade el caso a `test/permisos.test.js`.
+- `/interno/permiso` es la única ruta fuera de `/api`: solo loopback, sin `X-Forwarded-For` y con el pase de `data/guardia.pase`.

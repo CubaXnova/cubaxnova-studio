@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { watchAgent } from './agent-watchdog.js';
-import { config, ROOT } from './config.js';
+import { config, ROOT, safeEnv } from './config.js';
+import { entornoGuardia, hayPendientes } from './permisos.js';
 
 export function claudeBin() {
   if (config.claudeBin) return config.claudeBin;
@@ -18,7 +19,7 @@ export function claudeBin() {
 }
 
 export function claudeEnv(routeProfile = 'native') {
-  const env = { ...process.env, HOME: config.agentHome };
+  const env = safeEnv({ HOME: config.agentHome });
   if (routeProfile === 'freellmapi') {
     delete env.ANTHROPIC_API_KEY;
     env.ANTHROPIC_BASE_URL = config.freellmapiUrl;
@@ -64,10 +65,10 @@ export function runClaude({ prompt, threadId, onItem, signal, images = [], route
   if (threadId) args.push('--resume', threadId);
 
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { cwd: config.workspaceDir, env: claudeEnv(routeProfile), detached: true });
+    const child = spawn(bin, args, { cwd: config.workspaceDir, env: { ...claudeEnv(routeProfile), ...entornoGuardia() }, detached: true });
     let buf = ''; let stderr = ''; let sid = threadId || null; let text = ''; let error = null;
     const pending = new Map();
-    const watchdog = watchAgent(child, { signal, idleMs: config.agentIdleMs, maxMs: config.agentMaxMs });
+    const watchdog = watchAgent(child, { signal, idleMs: config.agentIdleMs, maxMs: config.agentMaxMs, enPausa: hayPendientes });
     child.stdin.on('error', () => { /* proceso cerrado */ });
 
     child.stdout.on('data', (chunk) => {

@@ -1,0 +1,38 @@
+name: Pruebas
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Sintaxis
+        run: for f in server/*.js scripts/*.js public/*.js test/*.js; do node --check "$f"; done
+      - name: Dependencias
+        run: npm ci --no-fund
+      - name: Pruebas
+        run: npm test
+      - name: Avisos de seguridad en dependencias
+        run: npm audit --omit=dev --audit-level=high
+      - name: Arranca y responde
+        env:
+          STUDIO_PASSWORD: clave-solo-para-ci
+          STUDIO_DATA_DIR: /tmp/ci-data
+          STUDIO_WORKSPACE: /tmp/ci-workspace
+        run: |
+          node server/index.js & PID=$!
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:7860/api/me && break; sleep 1; done
+          curl -fsI http://127.0.0.1:7860/ | grep -i "content-security-policy"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7860/api/library)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:7860/interno/permiso)" = 403
+          kill $PID

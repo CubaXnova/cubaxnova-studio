@@ -14,6 +14,7 @@ import * as snaps from './snapshots.js';
 import { attachTerminal } from './terminal.js';
 import crypto from 'node:crypto';
 import * as notify from './notify.js';
+import * as permisos from './permisos.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -23,6 +24,14 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  // CSP: la página solo carga código e imágenes de Studio. Así, aunque la IA escriba una imagen con una URL externa
+  // (por ejemplo por instrucciones escondidas en una web o una skill), el navegador no la pide y no se filtran datos.
+  const host = String(req.headers.host || '').replace(/[^\w.:\[\]-]/g, '');
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+    "media-src 'self' blob:", `connect-src 'self'${host ? ` ws://${host} wss://${host}` : ''}`,
+    "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+  ].join('; '));
   next();
 });
 
@@ -32,6 +41,19 @@ app.use('/vendor/xterm', vendor('@xterm/xterm'));
 app.use('/vendor/xterm-fit', vendor('@xterm/addon-fit'));
 app.use('/vendor/marked', vendor('marked'));
 app.use('/vendor/dompurify', vendor('dompurify'));
+
+// El guardia del modo "pregúntame antes" pregunta aquí. Solo desde el propio servidor, sin pasar por nginx,
+// y con el pase secreto de data/guardia.pase. La respuesta tarda lo que tardes tú en contestar (máx. 15 min).
+app.post('/interno/permiso', express.json({ limit: '16kb' }), async (req, res) => {
+  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  if (!local || req.headers['x-forwarded-for'] || !permisos.paseValido(req.headers['x-studio-pase'])) {
+    return res.status(403).json({ ok: false });
+  }
+  let cerrado = false;
+  res.on('close', () => { cerrado = true; });
+  const ok = await permisos.pedir({ cmd: req.body?.cmd, cwd: req.body?.cwd, chatId: job?.chatId || null });
+  if (!cerrado) res.json({ ok });
+});
 
 app.post('/api/login', login);
 app.post('/api/logout', logout);
@@ -55,7 +77,10 @@ api.post('/agents/import', wrap(async (req) => ({ imported: await lib.importAgen
 api.get('/teams', wrap(() => lib.listTeams()));
 api.post('/teams/:id/install', wrap((req) => lib.installTeam(req.params.id)));
 api.get('/chats', wrap(() => listChats()));
-api.get('/chats/:id', wrap((req) => loadChat(req.params.id) || { error: 'No existe' }));
+api.get('/chats/:id', (req, res) => {
+  const c = loadChat(req.params.id);
+  return c ? res.json(c) : res.status(404).json({ error: 'No existe' });
+});
 api.delete('/chats/:id', wrap((req) => { deleteChat(req.params.id); return { ok: true }; }));
 // Ver archivos del directorio de trabajo (imágenes, código...). Solo dentro del workspace.
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
@@ -109,6 +134,7 @@ api.post('/upload', express.raw({ type: () => true, limit: '25mb' }), wrap((req)
 api.get('/settings', wrap(() => notify.publicSettings()));
 api.post('/settings', wrap((req) => {
   const b = req.body || {};
+  if (typeof b.askBefore === 'boolean') notify.saveSettings({ askBefore: b.askBefore });
   if (b.telegramToken) notify.setToken(b.telegramToken);
   if (b.notifyOn && ['all', 'errors', 'off'].includes(b.notifyOn)) notify.saveSettings({ notifyOn: b.notifyOn });
   if (b.clearTelegram) notify.saveSettings({ telegramToken: '', telegramChatId: '' });
@@ -167,13 +193,17 @@ api.post('/undo', wrap(async (req) => {
 app.use('/api', api);
 
 const server = http.createServer(app);
+// Las preguntas del modo "pregúntame antes" pueden esperar hasta 15 min (Node corta a los 5 por defecto).
+server.requestTimeout = permisos.ESPERA_MS + 60_000;
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
 
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url, 'http://x');
   const origin = req.headers.origin;
+  let sameOrigin = true;
+  if (origin) { try { sameOrigin = new URL(origin).host === req.headers.host; } catch { sameOrigin = false; } } // "null" u otro valor raro
   // Evita que otra web abra la terminal usando tu cookie.
-  if (!isAuthed(req) || (origin && new URL(origin).host !== req.headers.host)) {
+  if (!isAuthed(req) || !sameOrigin) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     return socket.destroy();
   }
@@ -193,7 +223,9 @@ const QUEUE_FILE = path.join(config.dataDir, 'queue.json');
 let queue = [];
 try { queue = JSON.parse(fs.readFileSync(QUEUE_FILE, 'utf8')); } catch { queue = []; }
 const saveQueue = () => fs.writeFileSync(QUEUE_FILE, JSON.stringify(queue, null, 1));
-const queueView = () => queue.map((q) => ({ id: q.id, chatId: q.chatId || null, text: q.text.slice(0, 120) }));
+// La tarea en marcha sigue en queue.json hasta que termina: si Studio se reinicia a mitad, se retoma al arrancar.
+const pending = () => queue.filter((q) => q.id !== job?.id);
+const queueView = () => pending().map((q) => ({ id: q.id, chatId: q.chatId || null, text: q.text.slice(0, 120) }));
 
 function broadcast(ev) {
   if (job && !['chat', 'queue'].includes(ev.type)) ev.chatId = ev.chatId || job.chatId;
@@ -226,7 +258,16 @@ function enqueue(msg) {
 
 function runNext() {
   if (job || !queue.length) return;
-  const next = queue.shift();
+  const next = queue[0];
+  // Si una tarea ya se intentó 2 veces y Studio se reinició a mitad las dos, se descarta para no entrar en bucle.
+  next.tries = (next.tries || 0) + 1;
+  if (next.tries > 2) {
+    queue.shift();
+    saveQueue();
+    broadcast({ type: 'error', chatId: next.chatId || null, text: `Tarea descartada tras 2 reinicios: ${next.text.slice(0, 60)}` });
+    broadcastQueue();
+    return runNext();
+  }
   saveQueue();
   runJob(next);
 }
@@ -245,7 +286,11 @@ async function runJob(msg) {
     if (ev.type === 'turn') job.phase = ev.name + ' trabajando';
     if (ev.type === 'item') job.phase = ev.item?.phase === 'started' ? 'Ejecutando ' + (ev.item.kind || 'herramienta') : 'Procesando resultado';
     if (ev.type === 'delegation') job.phase = 'Delegando a ' + ev.name;
-    if (ev.type === 'chat') { job.chatId = ev.chatId; job.title = ev.title || job.title; }
+    if (ev.type === 'chat') {
+      job.chatId = ev.chatId; job.title = ev.title || job.title;
+      // Se guarda el chat en la cola: si hay que retomar tras un reinicio, sigue en el mismo chat y no crea otro.
+      if (msg.chatId !== ev.chatId) { msg.chatId = ev.chatId; saveQueue(); }
+    }
     if (ev.type === 'message' && !ev.sub && ev.text) job.lastText = ev.text;
     if (ev.type === 'error') job.error = ev.text;
     broadcast(ev);
@@ -262,15 +307,18 @@ async function runJob(msg) {
     const done = job;
     job.phase = 'Guardando cambios';
     job.lastActivityAt = Date.now();
+    queue = queue.filter((q) => q.id !== msg.id);
+    saveQueue();
     const snap = await snaps.after(msg.text);
     if (snap && done.chatId) {
-      addChatEntry(done.chatId, { role: 'snapshot', hash: snap.hash, files: snap.files.slice(0, 200) });
-      broadcast({ type: 'snapshot', chatId: done.chatId, hash: snap.hash, files: snap.files.slice(0, 200) });
+      const entry = { hash: snap.hash, files: snap.files.slice(0, 200), nested: snap.nested || [] };
+      addChatEntry(done.chatId, { role: 'snapshot', ...entry });
+      broadcast({ type: 'snapshot', chatId: done.chatId, ...entry });
     }
     job = null;
     broadcast({ type: 'idle', chatId: done.chatId });
     if (done.error !== 'Detenido') {
-      notify.notifyTask({ title: done.title, ok: !done.error, text: done.error || done.lastText, queued: queue.length, chatId: done.chatId });
+      notify.notifyTask({ title: done.title, ok: !done.error, text: done.error || done.lastText, queued: pending().length, chatId: done.chatId });
     }
     broadcastQueue();
     setTimeout(runNext, 1000);
@@ -284,14 +332,16 @@ function handleChat(ws) {
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
-    if (msg.type === 'stop') { job?.controller.abort(); return; }
-    if (msg.type === 'unqueue') { queue = queue.filter((q) => q.id !== msg.id); saveQueue(); broadcastQueue(); return; }
+    if (msg.type === 'stop') { permisos.cancelarTodos(); job?.controller.abort(); return; }
+    if (msg.type === 'permiso') { permisos.resolver(String(msg.id || ''), msg.ok === true); return; }
+    if (msg.type === 'unqueue') { queue = queue.filter((q) => q.id !== msg.id || q.id === job?.id); saveQueue(); broadcastQueue(); return; }
     if (msg.type === 'attach') {
       // Al (re)conectar: si hay una tarea en marcha en este chat, se reenvía su estado.
       if (job && job.chatId && job.chatId === msg.chatId) {
         send({ type: 'running', chatId: job.chatId });
         for (const ev of job.live) send(ev);
       } else send({ type: 'idle', chatId: msg.chatId || null, quiet: true });
+      for (const p of permisos.listaPendientes()) send({ type: 'permiso', ...p });
       return;
     }
     if (msg.type !== 'send') return;
@@ -300,13 +350,23 @@ function handleChat(ws) {
       msg.text = 'Mira los archivos adjuntos.';
     }
     if (job) {
-      if (queue.length >= 50) return send({ type: 'error', chatId: msg.chatId, text: 'La cola está llena (50 tareas).' });
-      send({ type: 'queued', chatId: msg.chatId || null, position: queue.length + 1 });
+      if (pending().length >= 50) return send({ type: 'error', chatId: msg.chatId, text: 'La cola está llena (50 tareas).' });
+      send({ type: 'queued', chatId: msg.chatId || null, position: pending().length + 1 });
     }
     enqueue(msg);
   });
   ws.on('close', () => chatClients.delete(ws)); // cerrar la página ya NO cancela la tarea
 }
+
+// Preguntas del modo "pregúntame antes": se enseñan en el chat y, si no estás mirando, te avisan al móvil/Telegram.
+permisos.alAvisar((ev) => {
+  broadcast(ev);
+  if (ev.type === 'permiso') {
+    const texto = `La IA pide permiso para: ${ev.cmd}`;
+    notify.sendPush({ title: '🛑 Studio pide permiso', body: texto, url: ev.chatId ? `/?chat=${ev.chatId}` : '/' }).catch(() => {});
+    if (notify.getSettings().notifyOn !== 'off') notify.sendTelegram(`🛑 ${texto}\n\nEntra en Studio para permitirlo o no (espera 15 min).`).catch(() => {});
+  }
+});
 
 // Si quedaron tareas en la cola (p. ej. tras actualizar Studio), se retoman solas.
 setTimeout(runNext, 3000);

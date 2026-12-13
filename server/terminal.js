@@ -2,21 +2,21 @@
 // al volver a entrar se reenvía lo último que salió en pantalla.
 import path from 'node:path';
 import pty from '@homebridge/node-pty-prebuilt-multiarch';
-import { config, ROOT } from './config.js';
+import { config, ROOT, safeEnv } from './config.js';
 
 const MAX_BUFFER = 200_000;
+const MAX_TERMS = 8; // límite de terminales abiertas a la vez (cada una es un proceso)
 const terms = new Map(); // id -> { proc, buffer, clients:Set }
 
 function create(id) {
   const proc = pty.spawn(config.shell, ['-l'], {
     name: 'xterm-256color', cols: 100, rows: 30, cwd: config.workspaceDir,
-    env: {
-      ...process.env,
+    env: safeEnv({
       TERM: 'xterm-256color',
       // `codex` en esta terminal usa el mismo login aislado que el chat.
       CODEX_HOME: path.join(config.agentHome, '.codex'),
       PATH: `${path.join(ROOT, 'node_modules', '.bin')}:${process.env.PATH}`,
-    },
+    }),
   });
   const t = { proc, buffer: '', clients: new Set() };
   proc.onData((d) => {
@@ -33,7 +33,14 @@ function create(id) {
 
 export function attachTerminal(ws, id = 'main') {
   if (!/^[a-z0-9-]{1,32}$/.test(id)) return ws.close();
-  const t = terms.get(id) || create(id);
+  let t = terms.get(id);
+  if (!t) {
+    if (terms.size >= MAX_TERMS) {
+      if (ws.readyState === 1) ws.send(`\r\n[hay ${MAX_TERMS} terminales abiertas; cierra alguna con "exit"]\r\n`);
+      return ws.close();
+    }
+    t = create(id);
+  }
   t.clients.add(ws);
   if (t.buffer) ws.send(t.buffer);
   ws.on('message', (raw) => {
