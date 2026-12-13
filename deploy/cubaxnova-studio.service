@@ -19,6 +19,21 @@ ProtectSystem=strict
 ReadWritePaths=/opt/cubaxnova-studio/workspace /opt/cubaxnova-studio/data
 ProtectHome=true
 PrivateTmp=true
+# Más aislamiento (solo afecta a Studio): no ve los procesos de otros usuarios (ni sus comandos o variables),
+# no puede tocar el kernel, cgroups, módulos ni el reloj, y no puede usar binarios setuid.
+ProtectProc=invisible
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+# IMPORTANTE: ProtectSystem=strict impide ESCRIBIR fuera de Studio, pero no impide LEER. Para que la IA no pueda
+# leer tus otros proyectos (sus .env, claves, etc.) ocúltalos con un archivo aparte que las actualizaciones no pisan:
+#   deploy/aislamiento-ejemplo.conf  ->  /etc/systemd/system/cubaxnova-studio.service.d/aislamiento.conf
 # Límites para que nunca le quite recursos a producción
 MemoryMax=1500M
 CPUQuota=150%

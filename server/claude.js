@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { config, ROOT } from './config.js';
+import { config, ROOT, safeEnv } from './config.js';
 
 export function claudeBin() {
   if (config.claudeBin) return config.claudeBin;
@@ -17,7 +17,7 @@ export function claudeBin() {
 }
 
 export function claudeEnv() {
-  return { ...process.env, HOME: config.agentHome };
+  return safeEnv({ HOME: config.agentHome });
 }
 
 const short = (v, n = 3000) => (typeof v === 'string' ? v : Array.isArray(v) ? v.map((x) => x.text || '').join('\n') : JSON.stringify(v ?? '')).slice(-n);

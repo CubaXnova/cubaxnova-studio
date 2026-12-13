@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { config, ROOT } from './config.js';
+import { config, ROOT, safeEnv } from './config.js';
 import { listAgents, getAgent } from './library.js';
 import { runClaude } from './claude.js';
 
@@ -23,7 +23,7 @@ function codexBin() {
 }
 
 export function codexEnv() {
-  return { ...process.env, HOME: config.agentHome, CODEX_HOME: path.join(config.agentHome, '.codex') };
+  return safeEnv({ HOME: config.agentHome, CODEX_HOME: path.join(config.agentHome, '.codex') });
 }
 
 // Imágenes que crea Codex (imagegen) se guardan en su carpeta interna. Tras cada turno, las nuevas se copian a
@@ -161,10 +161,16 @@ const DELEGATE_RE = /^\s*@delegar\s+([a-z0-9-]+)\s*:\s*(.+)$/gim;
 // ---------- Chats ----------
 
 export function listChats() {
-  return fs.readdirSync(CHATS_DIR).filter((f) => f.endsWith('.json')).map((f) => {
-    const c = JSON.parse(fs.readFileSync(path.join(CHATS_DIR, f), 'utf8'));
-    return { id: c.id, title: c.title, updated: c.updated };
-  }).sort((a, b) => b.updated - a.updated);
+  const out = [];
+  for (const f of fs.readdirSync(CHATS_DIR)) {
+    if (!f.endsWith('.json')) continue;
+    // Un chat dañado no debe romper la lista entera: se salta y se avisa en el log.
+    try {
+      const c = JSON.parse(fs.readFileSync(path.join(CHATS_DIR, f), 'utf8'));
+      out.push({ id: c.id, title: c.title, updated: c.updated });
+    } catch (e) { console.warn(`Chat dañado, se omite: ${f} (${e.message})`); }
+  }
+  return out.sort((a, b) => b.updated - a.updated);
 }
 export function loadChat(id) {
   if (!/^[a-f0-9-]{36}$/.test(id)) return null;

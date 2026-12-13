@@ -35,6 +35,14 @@ export const config = {
   shell: env.STUDIO_SHELL || env.SHELL || '/bin/bash',
 };
 
+// Entorno para la IA y la terminal: el de Studio SIN sus secretos (la contraseña de la web no debe llegar a la IA).
+const SECRET_VARS = new Set(['STUDIO_PASSWORD']);
+export function safeEnv(extra = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(process.env)) if (!SECRET_VARS.has(k)) out[k] = v;
+  return { ...out, ...extra };
+}
+
 for (const d of [config.dataDir, config.workspaceDir, config.agentHome, path.join(config.agentHome, '.codex'), path.join(config.dataDir, 'chats')]) {
   fs.mkdirSync(d, { recursive: true });
 }

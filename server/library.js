@@ -120,7 +120,11 @@ export function syncSkills() {
       if (fs.lstatSync(p).isSymbolicLink()) fs.unlinkSync(p);
     }
     for (const { id, dir } of skillDirs()) {
-      if (state.skills.includes(id)) fs.symlinkSync(dir, path.join(target, id), 'dir');
+      if (!state.skills.includes(id)) continue;
+      const link = path.join(target, id);
+      // Si ya hay una carpeta REAL con ese nombre (puesta a mano o por la IA) no se toca y no se rompe el arranque.
+      if (fs.existsSync(link)) { console.warn(`Skill "${id}": ya existe ${link} y no es un enlace de Studio; se deja como está.`); continue; }
+      fs.symlinkSync(dir, link, 'dir');
     }
   }
 }

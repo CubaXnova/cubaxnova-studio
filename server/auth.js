@@ -30,7 +30,8 @@ export function isAuthed(req) {
 }
 
 export function login(req, res) {
-  const ip = req.socket.remoteAddress || 'x';
+  // req.ip usa X-Forwarded-For solo si viene de nginx en el mismo servidor (trust proxy = loopback).
+  const ip = req.ip || req.socket.remoteAddress || 'x';
   const a = attempts.get(ip) || { n: 0, until: 0 };
   if (a.until > Date.now()) return res.status(429).json({ error: 'Demasiados intentos. Espera un minuto.' });
   if (!config.password) return res.status(500).json({ error: 'Falta STUDIO_PASSWORD en .env' });
