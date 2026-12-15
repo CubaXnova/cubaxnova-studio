@@ -278,3 +278,20 @@ textarea { resize: vertical; }
 .pregunta.no { border-color: var(--muted); opacity: .75; }
 .msg.respuesta .who { color: var(--warn); }
 #tab-live > .t-title { font-size: 12px; color: var(--muted); margin: 6px 0 4px; text-transform: uppercase; letter-spacing: .04em; }
+
+/* Rutinas */
+.rut-head { margin-top: 0; }
+.rut-zona { display: flex; align-items: center; gap: 8px; }
+.rut-zona input { flex: 1; }
+.rut-dias { display: flex; gap: 4px; flex-wrap: wrap; }
+.rut-dias label { display: flex; align-items: center; gap: 3px; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 3px 6px; }
+.rut-dias input { width: auto; }
+.row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.rutina .r-meta { font-size: 12px; color: var(--muted); }
+.rutina .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.rutina.apagada .name { opacity: .6; }
+.rutina details { font-size: 12px; margin-top: 4px; }
+.rutina details ul { margin: 4px 0 0; padding-left: 16px; color: var(--muted); }
+.rutina code, .rut-clave code { word-break: break-all; font-size: 11.5px; }
+.rut-clave { border: 1px solid var(--accent); border-radius: var(--radius); padding: 8px 10px; display: grid; gap: 6px; font-size: 13px; margin: 8px 0; }
+.rut-clave ol { margin: 0; padding-left: 18px; }

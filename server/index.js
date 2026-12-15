@@ -18,11 +18,14 @@ import * as permisos from './permisos.js';
 import * as preguntas from './preguntas.js';
 import { nuevoSeguimiento } from './agentes.js';
 import * as bot from './telegram-bot.js';
+import * as rutinas from './rutinas.js';
 
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 'loopback');
-app.use(express.json({ limit: '1mb' }));
+// /gancho/ necesita el cuerpo tal cual llega para comprobar la firma de GitHub: ahí no se interpreta el JSON.
+const leerJson = express.json({ limit: '1mb' });
+app.use((req, res, next) => (req.path.startsWith('/gancho/') ? next() : leerJson(req, res, next)));
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -56,6 +59,38 @@ app.post('/interno/permiso', express.json({ limit: '16kb' }), async (req, res) =
   res.on('close', () => { cerrado = true; });
   const ok = await permisos.pedir({ cmd: req.body?.cmd, cwd: req.body?.cwd, chatId: job?.chatId || null });
   if (!cerrado) res.json({ ok });
+});
+
+// Rutinas por webhook o por el CI de GitHub: el servicio de fuera llama aquí con la clave de la rutina
+// (GitHub firma el cuerpo con ella). No usa tu sesión, así que va fuera de /api. Nunca ejecuta nada por sí sola:
+// solo mete la tarea en la cola, con sus límites y con "pregúntame antes" siempre activo.
+const ganchoFallos = new Map(); // ip -> { n, hasta }
+app.post('/gancho/:id', express.raw({ type: () => true, limit: '256kb' }), (req, res) => {
+  const ip = req.ip || 'x';
+  const f = ganchoFallos.get(ip);
+  if (f && f.hasta > Date.now() && f.n >= 20) return res.status(429).json({ ok: false });
+  const r = rutinas.verificarGancho(req.params.id, {
+    cuerpo: req.body, firma: req.headers['x-hub-signature-256'], autorizacion: req.headers.authorization,
+  });
+  if (!r) {
+    const g = f && f.hasta > Date.now() ? f : { n: 0, hasta: Date.now() + 10 * 60_000 };
+    g.n += 1;
+    ganchoFallos.set(ip, g);
+    if (ganchoFallos.size > 1000) ganchoFallos.clear();
+    return res.status(401).json({ ok: false });
+  }
+  if (r.tipo === 'github') {
+    let datos;
+    try { datos = JSON.parse(Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '{}'); } catch { return res.status(400).json({ ok: false }); }
+    const g = rutinas.datosGithub(String(req.headers['x-github-event'] || ''), datos);
+    if (g.ping) return res.json({ ok: true, pong: true });
+    if (!g.disparar) return res.status(202).json({ ok: true, encolada: false, motivo: g.motivo });
+    if (rutinas.repetidoGithub(r.id, g.sha)) return res.status(202).json({ ok: true, encolada: false, motivo: 'ya lanzada para ese commit' });
+    const d = rutinas.disparar(r.id, 'github', g.extra);
+    return res.status(202).json({ ok: true, encolada: d.ok, motivo: d.motivo });
+  }
+  const d = rutinas.disparar(r.id, 'webhook', rutinas.datosWebhook(req.body));
+  return res.status(202).json({ ok: true, encolada: d.ok, motivo: d.motivo });
 });
 
 app.post('/api/login', login);
@@ -144,6 +179,17 @@ api.post('/settings', wrap((req) => {
   if (b.clearTelegram) notify.saveSettings({ telegramToken: '', telegramChatId: '' });
   return notify.publicSettings();
 }));
+// Rutinas: tareas que arrancan solas (ver rutinas.js).
+api.get('/rutinas', wrap(() => ({ rutinas: rutinas.lista(), ...rutinas.ajustes(), maxTotal: rutinas.MAX_DIA_TOTAL })));
+api.post('/rutinas', wrap((req) => rutinas.guardarRutina(req.body)));
+api.post('/rutinas/ajustes', wrap((req) => rutinas.guardarAjustes(req.body)));
+api.delete('/rutinas/:id', wrap((req) => { rutinas.borrar(req.params.id); return { ok: true }; }));
+api.post('/rutinas/:id/ejecutar', wrap((req) => {
+  const d = rutinas.disparar(req.params.id, 'mano');
+  if (!d.ok) throw new Error(`No arrancó: ${d.motivo}`);
+  return d;
+}));
+api.post('/rutinas/:id/clave', wrap((req) => ({ clave: rutinas.nuevaClave(req.params.id) })));
 api.get('/push/key', wrap(() => ({ key: notify.pushPublicKey() })));
 api.post('/push/subscribe', wrap((req) => ({ devices: notify.addPushSubscription(req.body) })));
 api.post('/push/unsubscribe', wrap((req) => { notify.removePushSubscription(String(req.body?.endpoint || '')); return { ok: true }; }));
@@ -230,7 +276,7 @@ try { queue = JSON.parse(fs.readFileSync(QUEUE_FILE, 'utf8')); } catch { queue =
 const saveQueue = () => fs.writeFileSync(QUEUE_FILE, JSON.stringify(queue, null, 1));
 // La tarea en marcha sigue en queue.json hasta que termina: si Studio se reinicia a mitad, se retoma al arrancar.
 const pending = () => queue.filter((q) => q.id !== job?.id);
-const queueView = () => pending().map((q) => ({ id: q.id, chatId: q.chatId || null, text: q.text.slice(0, 120) }));
+const queueView = () => pending().map((q) => ({ id: q.id, chatId: q.chatId || null, text: q.text.slice(0, 120), rutina: q.rutina?.nombre || null }));
 
 function broadcast(ev) {
   if (job && !['chat', 'queue', 'panel'].includes(ev.type)) ev.chatId = ev.chatId || job.chatId;
@@ -246,7 +292,7 @@ const runningView = () => job ? {
   id: job.id, chatId: job.chatId, title: job.title, provider: job.provider,
   routeProfile: job.routeProfile, model: job.model, startedAt: job.startedAt,
   lastActivityAt: job.lastActivityAt, phase: job.phase,
-  cancelling: job.controller.signal.aborted,
+  cancelling: job.controller.signal.aborted, rutina: job.rutina?.nombre || null,
 } : null;
 const broadcastQueue = () => { broadcast({ type: 'queue', items: queueView(), running: runningView() }); broadcastPanel(); };
 setInterval(() => { if (job) broadcastQueue(); }, 5000).unref();
@@ -282,11 +328,12 @@ function broadcastPanel() {
   panelTimer = setTimeout(() => { panelTimer = null; broadcast(panelView()); }, 400);
 }
 
-function enqueue(msg) {
+// `rutina` solo lo pone el servidor (rutinas.js): lo que llega del navegador nunca la trae.
+function enqueue(msg, rutina = null) {
   const files = Array.isArray(msg.files) ? msg.files.slice(0, 10).map(String) : [];
   const provider = msg.provider === 'claude' ? 'claude' : 'codex';
   const routeProfile = msg.routeProfile === 'freellmapi' ? 'freellmapi' : 'native';
-  queue.push({ id: crypto.randomUUID(), chatId: msg.chatId || null, text: String(msg.text).trim(), files, agent: msg.agent || null, provider, routeProfile, at: Date.now() });
+  queue.push({ id: crypto.randomUUID(), chatId: msg.chatId || null, text: String(msg.text).trim(), files, agent: msg.agent || null, provider, routeProfile, at: Date.now(), ...(rutina ? { rutina } : {}) });
   saveQueue();
   broadcastQueue();
   runNext();
@@ -315,7 +362,8 @@ async function runJob(msg) {
   job = { id: msg.id, chatId: msg.chatId || null, title: msg.text.slice(0, 60),
     provider: msg.provider, routeProfile: msg.routeProfile, model: model || 'Predeterminado',
     startedAt: Date.now(), lastActivityAt: Date.now(), phase: 'Preparando archivos',
-    controller: new AbortController(), live: [], lastText: '', error: null, seguimiento: nuevoSeguimiento() };
+    controller: new AbortController(), live: [], lastText: '', error: null, seguimiento: nuevoSeguimiento(),
+    rutina: msg.rutina || null };
   broadcastQueue();
   const emit = (ev) => {
     job.lastActivityAt = Date.now();
@@ -340,10 +388,14 @@ async function runJob(msg) {
     if (job.controller.signal.aborted) { emit({ type: 'error', text: 'Detenido' }); return; }
     job.phase = 'Iniciando agente';
     job.lastActivityAt = Date.now();
-    await sendMessage({ chatId: msg.chatId, text: msg.text, files: msg.files || [], agentId: msg.agent, provider: msg.provider, routeProfile: msg.routeProfile, emit, signal: job.controller.signal, preguntar });
+    // Una rutina arranca sin que estés mirando: "pregúntame antes" va activo aunque lo tengas apagado.
+    permisos.forzarGuardia(Boolean(msg.rutina));
+    await sendMessage({ chatId: msg.chatId, text: msg.text, files: msg.files || [], agentId: msg.agent, provider: msg.provider,
+      routeProfile: msg.routeProfile, emit, signal: job.controller.signal, preguntar, title: msg.rutina ? `⏰ ${msg.rutina.nombre}` : null });
   } catch (e) {
     emit({ type: 'error', text: e.message });
   } finally {
+    permisos.forzarGuardia(false);
     const done = job;
     job.phase = 'Guardando cambios';
     job.lastActivityAt = Date.now();
@@ -357,7 +409,7 @@ async function runJob(msg) {
     }
     done.seguimiento.cerrar(done.error);
     recientes.unshift({
-      id: done.id, chatId: done.chatId, title: done.title, provider: done.provider,
+      id: done.id, chatId: done.chatId, title: done.title, provider: done.provider, rutina: done.rutina?.nombre || null,
       startedAt: done.startedAt, endedAt: Date.now(),
       estado: done.error ? (done.error === 'Detenido' ? 'detenido' : 'fallo') : 'terminado',
       error: done.error && done.error !== 'Detenido' ? String(done.error).slice(0, 400) : null,
@@ -446,6 +498,14 @@ bot.iniciar({
   alPermiso: (id, ok) => permisos.resolver(id, ok),
   alResponder: (id, texto) => preguntas.responder(id, texto),
 });
+
+// Rutinas: entran en la misma cola. "En cola" incluye la que está en marcha (sigue en queue.json hasta acabar).
+rutinas.conectar({
+  encolar: (t) => enqueue({ text: t.text, agent: t.agent, provider: t.provider, routeProfile: t.routeProfile }, t.rutina),
+  enCola: (id) => queue.some((q) => q.rutina?.id === id),
+  colaLlena: () => pending().length >= 50,
+});
+rutinas.iniciar();
 
 // Si quedaron tareas en la cola (p. ej. tras actualizar Studio), se retoman solas.
 setTimeout(runNext, 3000);

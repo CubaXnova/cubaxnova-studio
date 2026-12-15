@@ -30,6 +30,15 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
 - `server/telegram-bot.js`: botones de permiso (`p1:<id>` / `p0:<id>`) y respuestas a preguntas. Solo se acepta tu chat privado (`chat.type === 'private'` y `from.id` igual al chat guardado). Solo hace `getUpdates` mientras hay algo pendiente.
 - Pruebas: `test/panel.test.js` y `test/flujo.test.js` (un Codex de mentira que delega y pregunta).
 
+## Rutinas
+- `server/rutinas.js`: rutinas por horario (temporizador interno cada 30 s, zona `zonaHoraria` de settings.json), webhook y CI de GitHub.
+  Se guardan en `data/rutinas.json` (permisos 600, lleva las claves). La web nunca recibe la clave salvo al crearla o regenerarla.
+- Al dispararse llaman a `enqueue(msg, rutina)` en index.js. Lo que llega del navegador nunca trae `rutina`.
+- Límites: `maxDia` por rutina, `MAX_DIA_TOTAL` (40), no repetir si sigue en cola, pausa global. Mientras corre una tarea de rutina,
+  `permisos.forzarGuardia(true)` deja "pregúntame antes" activo; se apaga en el `finally` de `runJob`.
+- De GitHub solo se pasan campos con forma conocida (repo, rama, commit, flujo, enlace a github.com). Lo que llega de un webhook va marcado como datos.
+- Pruebas: `test/rutinas.test.js`.
+
 ## Reglas
 - Español en la interfaz, comentarios y documentación.
 - Sin dependencias nuevas salvo que sean imprescindibles; nada de pasos de build en el frontend.
@@ -40,4 +49,5 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
 - Comprueba con `node --check server/*.js` y arrancando `npm run dev` antes de dar algo por terminado.
 - Commits en formato Conventional Commits.
 - Pruebas: `npm test`. Si cambias `scripts/guardia/` (modo "pregúntame antes"), añade el caso a `test/permisos.test.js`.
-- `/interno/permiso` es la única ruta fuera de `/api`: solo loopback, sin `X-Forwarded-For` y con el pase de `data/guardia.pase`.
+- Fuera de `/api` solo hay dos rutas: `/interno/permiso` (solo loopback, sin `X-Forwarded-For` y con el pase de `data/guardia.pase`)
+  y `/gancho/:id` (webhooks de rutinas: firma HMAC de GitHub o `Bearer` con la clave de la rutina). No añadas más.

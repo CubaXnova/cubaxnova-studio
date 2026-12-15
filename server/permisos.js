@@ -19,8 +19,14 @@ const PASE_FILE = path.join(config.dataDir, 'guardia.pase');
 const SETTINGS_FILE = path.join(config.dataDir, 'settings.json');
 export const ESPERA_MS = 15 * 60 * 1000;
 
+// Las rutinas arrancan sin que estés mirando: para ellas el modo va siempre activo, aunque lo apagues en el chat.
+let forzado = false;
+/** index.js lo enciende mientras corre una tarea lanzada por una rutina (solo hay una tarea a la vez). */
+export function forzarGuardia(si) { forzado = Boolean(si); }
+
 /** ¿Está activo el modo? Por defecto SÍ. Se lee del mismo settings.json que los avisos. */
 export function activo() {
+  if (forzado) return true;
   try { return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')).askBefore !== false; } catch { return true; }
 }
 
