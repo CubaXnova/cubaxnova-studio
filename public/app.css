@@ -295,3 +295,23 @@ textarea { resize: vertical; }
 .rutina code, .rut-clave code { word-break: break-all; font-size: 11.5px; }
 .rut-clave { border: 1px solid var(--accent); border-radius: var(--radius); padding: 8px 10px; display: grid; gap: 6px; font-size: 13px; margin: 8px 0; }
 .rut-clave ol { margin: 0; padding-left: 18px; }
+
+/* Cambios por archivo */
+.snap li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.snap li .f-ruta { flex: 1; min-width: 120px; word-break: break-all; }
+.snap li .f-num { font-size: 11px; }
+.snap li .f-num .mas { color: var(--accent); } .snap li .f-num .menos { color: var(--danger); }
+.snap li.f-undone .f-ruta { text-decoration: line-through; opacity: .6; }
+.snap li button { padding: 1px 6px; font-size: 11px; }
+.snap ul { max-height: 240px; }
+pre.diff { margin: 0; flex: 1; overflow: auto; font-family: var(--mono); font-size: 12px; line-height: 1.45; white-space: pre; background: var(--bg); padding: 8px; border-radius: 8px; min-height: 200px; max-height: 70vh; }
+pre.diff .d-add { color: var(--accent); background: rgba(46, 160, 67, .12); display: block; }
+pre.diff .d-del { color: var(--danger); background: rgba(248, 81, 73, .12); display: block; }
+pre.diff .d-hunk { color: var(--accent2); display: block; }
+pre.diff .d-meta { color: var(--muted); display: block; }
+
+/* Comandos rápidos */
+.cmd-suggest { list-style: none; margin: 0 12px; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg2); max-height: 220px; overflow: auto; }
+.cmd-suggest li { padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.cmd-suggest li.sel, .cmd-suggest li:hover { background: var(--bg3); }
+.cmd-suggest li b { color: var(--accent2); }

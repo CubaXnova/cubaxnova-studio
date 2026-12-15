@@ -185,6 +185,32 @@
               <p id="pushMsg" class="tiny"></p>
             </div>
           </details>
+          <details class="form-box" id="memBox">
+            <summary>🧠 Memoria del proyecto <span id="memState" class="badge">vacía</span></summary>
+            <div class="stack">
+              <p class="muted tiny">Notas que cada agente lee al empezar: convenciones, decisiones tomadas, qué no tocar. Solo las cambias tú.</p>
+              <textarea id="memText" rows="8" maxlength="8000" placeholder="Ejemplo:&#10;- El proyecto usa Laravel 11 y MySQL.&#10;- No toques la carpeta config/produccion.&#10;- Commits en español, formato Conventional Commits."></textarea>
+              <div class="row-2"><button id="memSave" class="btn primary small" type="button">Guardar memoria</button><span id="memCount" class="muted tiny"></span></div>
+              <p id="memMsg" class="tiny"></p>
+            </div>
+          </details>
+          <details class="form-box" id="cmdBox">
+            <summary>⚡ Comandos rápidos</summary>
+            <div class="stack">
+              <p class="muted tiny">Escribe <code>/</code> en el chat para usarlos. <code>{texto}</code> se cambia por lo que pongas detrás del comando: <code>/explicar server/index.js</code>.</p>
+              <ul id="cmdList" class="items"></ul>
+              <form id="cmdForm" class="stack">
+                <input type="hidden" name="antes">
+                <input name="cid" placeholder="comando (p. ej. desplegar)" maxlength="30" required>
+                <input name="nombre" placeholder="Para qué sirve (una línea)" maxlength="60">
+                <label class="muted tiny">Agente <select name="agent"></select></label>
+                <textarea name="texto" rows="4" maxlength="4000" placeholder="Instrucción. Usa {texto} donde quieras lo que escribas detrás." required></textarea>
+                <button class="btn primary small">Guardar comando</button>
+                <button id="cmdCancel" class="btn ghost small hidden" type="button">Cancelar edición</button>
+                <p id="cmdMsg" class="tiny"></p>
+              </form>
+            </div>
+          </details>
           <details class="form-box" id="askBox" open>
             <summary>🛑 Pregúntame antes</summary>
             <div class="stack">
@@ -232,6 +258,7 @@
           </div>
         </div>
         <div id="queueBox" class="queue hidden"></div>
+        <ul id="cmdSuggest" class="cmd-suggest hidden" role="listbox" aria-label="Comandos rápidos"></ul>
         <div id="attachRow" class="attach-row hidden"></div>
         <form id="composer" class="composer">
           <input id="fileInput" type="file" multiple hidden>
@@ -247,6 +274,13 @@
           <button id="stop" class="btn danger hidden" type="button">■ Detener</button>
         </form>
       </section>
+
+      <!-- Lo que cambió en un archivo -->
+      <dialog id="diffDlg" class="term-dlg" aria-labelledby="diffTitle">
+        <div class="term-dlg-head"><b id="diffTitle">Cambios</b><span id="diffInfo" class="muted"></span></div>
+        <pre id="diffBody" class="diff"></pre>
+        <div class="term-dlg-foot"><button id="diffClose" class="btn ghost" type="button">Cerrar</button></div>
+      </dialog>
 
       <!-- Derecha: terminal del VPS -->
       <section class="panel term" data-panel="terminal">

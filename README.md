@@ -15,7 +15,7 @@ Además:
 - **👥 Equipos de agentes** listos (Web, Laravel/PHP, App móvil) y **importador de agentes** de colecciones abiertas (VoltAgent, wshobson…), con buscador.
 - **👀 Verificación visual**: la skill `verificar-web` saca capturas en móvil y PC (Playwright) para que la IA vea y corrija sus diseños. Navegador propio: `sudo bash scripts/instalar-navegador.sh`.
 - **🧠 Dos cerebros**: Codex (OpenAI) o **Claude Code** (Anthropic), se cambia con un toque. Claude usa el Claude Code instalado en el servidor (`npm run claude-login` para darle sesión a Studio).
-- **↶ Deshacer**: antes y después de cada tarea se guarda una "foto" del workspace con git; un botón deshace los cambios de la última tarea.
+- **↶ Deshacer**: antes y después de cada tarea se guarda una "foto" del workspace con git; un botón deshace los cambios de la última tarea, y puedes **ver los cambios de cada archivo y deshacer solo uno** (ver abajo).
 - **App en el móvil (PWA)**: se instala desde Chrome con *Añadir a pantalla de inicio*.
 - **📎 Adjuntar imágenes y archivos** (o pegar una captura): las imágenes se le pasan a Codex para que las vea.
 - **🎤 Dictar por voz** (si el navegador lo permite) y **🔊 escuchar** las respuestas: a mano, siempre (interruptor) o cuando escribes "léemelo".
@@ -24,6 +24,7 @@ Además:
 - Las tareas **siguen en el servidor** aunque cierres la página o se corte la conexión.
 - **📡 Panel En vivo**: qué agente trabaja en qué tarea, su estado y su último paso, y la bandeja **Te necesitan** (ver abajo).
 - **⏰ Rutinas**: agentes que arrancan solos por horario, cuando otro servicio los llama (webhook) o cuando falla el CI de GitHub (ver abajo).
+- **⚡ Comandos rápidos** (`/revisar`, `/pruebas`…) y **🧠 Memoria del proyecto**: notas que todos los agentes leen al empezar (ver abajo).
 
 En el ordenador ves los paneles a la vez; en el móvil cambias entre ellos con la barra de abajo.
 
@@ -74,6 +75,25 @@ Límites para que no se desboquen:
 - **"Pregúntame antes" va siempre activo** en las rutinas, aunque lo tengas apagado en el chat.
 
 La clave se enseña una sola vez; si la pierdes, pide una nueva. GitHub tiene que poder llegar a tu Studio por HTTPS: si solo entras por túnel SSH, usa rutinas por horario. Se guardan en `data/rutinas.json`.
+
+## Ver los cambios y deshacer un archivo
+
+Debajo de cada tarea que cambió archivos sale la lista: cada archivo con sus líneas añadidas y quitadas (`+12 −3`).
+- **Ver** enseña lo que cambió en ese archivo, en verde lo nuevo y en rojo lo quitado.
+- **↶** deshace solo ese archivo: vuelve a como estaba antes de la tarea (o se borra si la tarea lo creó). Queda guardado como una foto más.
+- No lo deshace si después volvió a cambiar (otra tarea, la terminal o a mano), para no perder nada. Tampoco dentro de proyectos con su propio git.
+- Si deshaces un archivo, el botón de deshacer la tarea entera ya no sirve para esa tarea: sigue con los archivos uno a uno.
+
+## ⚡ Comandos rápidos
+
+En **Chats → Comandos rápidos** guardas instrucciones que usas a menudo. En el chat escribes `/` y te sugiere los que tienes (flechas y Tab o Enter para elegir).
+- `{texto}` se cambia por lo que escribas detrás: `/revisar el login` → "Revisa los últimos cambios… el login". Si la instrucción no tiene `{texto}`, lo que escribas va al final.
+- Cada comando puede llevar su agente (p. ej. `/revisar` con el Revisor); si no, usa el que tengas elegido.
+- Trae tres de ejemplo (`/revisar`, `/explicar`, `/pruebas`) que puedes cambiar o borrar. Se guardan en `data/plantillas.json`.
+
+## 🧠 Memoria del proyecto
+
+En **Chats → Memoria del proyecto** escribes lo que cualquier agente debe saber siempre: tecnologías, convenciones, qué no tocar, decisiones ya tomadas. Se añade a las instrucciones del agente principal y de cada subagente al empezar un chat nuevo (máx. 8000 caracteres). Se guarda en `data/memoria.md`, fuera del directorio de trabajo.
 
 ## Cómo funcionan los subagentes
 

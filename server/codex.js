@@ -18,6 +18,7 @@ import { config, ROOT, safeEnv } from './config.js';
 import { listAgents, getAgent } from './library.js';
 import { runClaude } from './claude.js';
 import { entornoGuardia, hayPendientes } from './permisos.js';
+import { bloque as memoriaBloque } from './memoria.js';
 import { sacarPregunta, quitarPreguntas, promptRespuesta, MAX_POR_AGENTE } from './preguntas.js';
 
 const CHATS_DIR = path.join(config.dataDir, 'chats');
@@ -165,7 +166,7 @@ function principalPrompt(agent, team) {
     : '(no hay subagentes activos)';
   return `# Tu papel: ${agent.name}
 ${agent.instructions}
-
+${memoriaBloque()}
 # Equipo de subagentes disponible
 ${roster}
 
@@ -179,7 +180,7 @@ ${PREGUNTAR}`;
 function subagentPrompt(agent, task) {
   return `# Tu papel: ${agent.name} (subagente)
 ${agent.instructions}
-
+${memoriaBloque()}
 Trabajas en el directorio ${config.workspaceDir}, el mismo que el agente principal.
 Haz SOLO la tarea encargada y termina con un resumen breve de lo que hiciste y de lo que encontraste.
 ${PREGUNTAR}
@@ -223,10 +224,15 @@ export function addChatEntry(chatId, entry) {
   c.messages.push({ ...entry, at: Date.now() });
   saveChat(c);
 }
-export function markUndone(chatId, hash) {
+/** Marca deshecha la tarea entera o, con `ruta`, solo ese archivo (se ve tachado en el chat). */
+export function markUndone(chatId, hash, ruta = null) {
   const c = loadChat(chatId);
   if (!c) return;
-  for (const m of c.messages) if (m.role === 'snapshot' && m.hash === hash) m.undone = true;
+  for (const m of c.messages) {
+    if (m.role !== 'snapshot' || m.hash !== hash) continue;
+    if (!ruta) m.undone = true;
+    else for (const f of m.files || []) if (f.path === ruta) f.undone = true;
+  }
   saveChat(c);
 }
 export function deleteChat(id) { if (/^[a-f0-9-]{36}$/.test(id)) fs.rmSync(path.join(CHATS_DIR, `${id}.json`), { force: true }); }
