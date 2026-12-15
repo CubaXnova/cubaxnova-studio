@@ -5,6 +5,10 @@
 //   2. Si quiere ayuda, escribe en su respuesta líneas del tipo:  @delegar <id>: <tarea>
 //   3. El servidor ejecuta cada subagente (uno detrás de otro, en el mismo directorio de trabajo)
 //      y le devuelve los resultados al principal, que los integra y contesta al usuario.
+//   4. Cualquier agente puede escribir  @preguntar: <pregunta>  cuando necesita una decisión tuya.
+//      La tarea se pausa hasta que contestas (ver preguntas.js) y el agente sigue en el mismo hilo.
+//
+// Cada ejecución lleva una clave `run` ('p' el principal, 'd1', 'd2'… cada delegación) para el panel En vivo.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -14,6 +18,7 @@ import { config, ROOT, safeEnv } from './config.js';
 import { listAgents, getAgent } from './library.js';
 import { runClaude } from './claude.js';
 import { entornoGuardia, hayPendientes } from './permisos.js';
+import { sacarPregunta, quitarPreguntas, promptRespuesta, MAX_POR_AGENTE } from './preguntas.js';
 
 const CHATS_DIR = path.join(config.dataDir, 'chats');
 const MAX_ROUNDS = 2;
@@ -167,7 +172,8 @@ ${roster}
 Para pedir ayuda a un subagente escribe, en una línea propia de tu respuesta:
 @delegar <id>: <tarea concreta y autocontenida>
 Puedes delegar a varios (máximo ${config.maxDelegations} por turno). Recibirás sus resultados y luego darás la respuesta final.
-Si no hace falta delegar, responde directamente.`;
+Si no hace falta delegar, responde directamente.
+${PREGUNTAR}`;
 }
 
 function subagentPrompt(agent, task) {
@@ -176,10 +182,17 @@ ${agent.instructions}
 
 Trabajas en el directorio ${config.workspaceDir}, el mismo que el agente principal.
 Haz SOLO la tarea encargada y termina con un resumen breve de lo que hiciste y de lo que encontraste.
+${PREGUNTAR}
 
 # Tarea encargada
 ${task}`;
 }
+
+const PREGUNTAR = `
+Si necesitas una decisión del usuario que no puedes deducir (y equivocarte costaría trabajo o no se puede deshacer),
+escribe en una línea propia:
+@preguntar: <pregunta concreta, con las opciones si las hay>
+y termina ahí tu turno. Recibirás su respuesta y seguirás. No preguntes lo que puedas averiguar tú mismo.`;
 
 const DELEGATE_RE = /^\s*@delegar\s+([a-z0-9-]+)\s*:\s*(.+)$/gim;
 
@@ -223,7 +236,7 @@ export function deleteChat(id) { if (/^[a-f0-9-]{36}$/.test(id)) fs.rmSync(path.
  */
 export const PROVIDERS = { codex: 'Codex', claude: 'Claude' };
 
-export async function sendMessage({ chatId, text, agentId, emit, signal, files = [], provider = 'codex', routeProfile = 'native' }) {
+export async function sendMessage({ chatId, text, agentId, emit, signal, files = [], provider = 'codex', routeProfile = 'native', preguntar = null }) {
   if (!PROVIDERS[provider]) provider = 'codex';
   if (!['native', 'freellmapi'].includes(routeProfile)) routeProfile = 'native';
   const runAgent = provider === 'claude' ? runClaude : runCodex;
@@ -243,52 +256,100 @@ export async function sendMessage({ chatId, text, agentId, emit, signal, files =
   chat.messages.push({ role: 'user', text: text.replace(/\n\n\[Archivos adjuntos[^\]]*\]$/, ''), files, at: Date.now() });
   saveChat(chat);
 
-  // Si cambia el agente principal se empieza un hilo nuevo de Codex con sus instrucciones.
-  // Si cambia el agente o el cerebro (Codex/Claude) se empieza un hilo nuevo.
+  /**
+   * Si el agente escribió "@preguntar:", pausa la tarea hasta tu respuesta.
+   * Devuelve el texto con el que sigue el agente, o null si no preguntó (o ya preguntó demasiado).
+   * Lanza 'Detenido' si pulsas Detener mientras espera.
+   */
+  async function quizaPreguntar(r, { run, agent, name, hechas }) {
+    const pregunta = preguntar && hechas < MAX_POR_AGENTE ? sacarPregunta(r.text) : null;
+    if (!pregunta) return null;
+    chat.messages.push({ role: 'pregunta', agent: agent.id, text: pregunta, at: Date.now() });
+    saveChat(chat);
+    const respuesta = await preguntar({ run, agent: agent.id, name, pregunta });
+    if (signal?.aborted) throw new Error('Detenido');
+    chat.messages.push({ role: 'respuesta', agent: agent.id, text: respuesta || '(sin respuesta)', at: Date.now() });
+    saveChat(chat);
+    return promptRespuesta(respuesta);
+  }
+
+  // Si cambia el agente o el cerebro (Codex/Claude) se empieza un hilo nuevo con sus instrucciones.
   let threadId = chat.agentId === principal.id && (chat.provider || 'codex') === provider && (chat.routeProfile || 'native') === routeProfile ? chat.threadId : null;
   let prompt = threadId ? text : `${principalPrompt(principal, team)}\n\n# Mensaje del usuario\n${text}`;
+  const nombre = `${principal.name} · ${PROVIDERS[provider]}`;
+  let rondas = 0;
+  let preguntasPrincipal = 0;
+  let firstTurn = true;
+  let delegacion = 0;
 
-  for (let round = 0; round <= MAX_ROUNDS; round++) {
-    emit({ type: 'turn', agent: principal.id, name: `${principal.name} · ${PROVIDERS[provider]}` });
-    const r = await runAgent({ prompt, threadId, signal, images: round === 0 ? images : [], routeProfile, onItem: (item) => emit({ type: 'item', agent: principal.id, item }) });
-    threadId = r.threadId;
-    chat.threadId = threadId;
-    chat.agentId = principal.id;
-    chat.provider = provider;
-    chat.routeProfile = routeProfile;
-    if (r.error) {
-      chat.messages.push({ role: 'error', text: r.error, at: Date.now() });
-      saveChat(chat);
-      emit({ type: 'error', text: r.error });
-      return;
+  try {
+    for (;;) {
+      emit({ type: 'turn', run: 'p', agent: principal.id, name: nombre });
+      const r = await runAgent({ prompt, threadId, signal, images: firstTurn ? images : [], routeProfile, onItem: (item) => emit({ type: 'item', run: 'p', agent: principal.id, item }) });
+      firstTurn = false;
+      threadId = r.threadId;
+      chat.threadId = threadId;
+      chat.agentId = principal.id;
+      chat.provider = provider;
+      chat.routeProfile = routeProfile;
+      if (r.error) {
+        chat.messages.push({ role: 'error', text: r.error, at: Date.now() });
+        saveChat(chat);
+        emit({ type: 'error', text: r.error });
+        return;
+      }
+
+      const preguntaPendiente = preguntar && preguntasPrincipal < MAX_POR_AGENTE && sacarPregunta(r.text);
+      // Si pregunta, ese turno no delega: primero tu respuesta, luego el agente decide.
+      const delegations = preguntaPendiente ? [] : [...r.text.matchAll(DELEGATE_RE)]
+        .map((m) => ({ id: m[1].toLowerCase(), task: m[2].trim() }))
+        .filter((d) => team.some((a) => a.id === d.id))
+        .slice(0, config.maxDelegations);
+      let visible = quitarPreguntas(r.text.replace(DELEGATE_RE, ''));
+      if (r.generated?.length) visible += `\n\n${r.generated.map((g) => `![imagen generada](${g})`).join('\n')}`;
+      if (visible) chat.messages.push({ role: 'assistant', agent: principal.id, text: visible, at: Date.now() });
+      emit({ type: 'message', run: 'p', agent: principal.id, name: principal.name, text: visible });
+
+      const sigue = await quizaPreguntar(r, { run: 'p', agent: principal, name: principal.name, hechas: preguntasPrincipal });
+      if (sigue) { preguntasPrincipal += 1; prompt = sigue; continue; }
+
+      if (!delegations.length || rondas === MAX_ROUNDS) break;
+      rondas += 1;
+
+      const results = [];
+      for (const d of delegations) {
+        if (signal?.aborted) return;
+        const sub = getAgent(d.id);
+        const run = `d${++delegacion}`;
+        chat.messages.push({ role: 'delegation', agent: d.id, text: d.task, at: Date.now() });
+        emit({ type: 'delegation', run, parentRun: 'p', from: principal.id, agent: d.id, name: sub.name, task: d.task });
+        let sprompt = subagentPrompt(sub, d.task);
+        let sthread = null;
+        let hechas = 0;
+        let sr;
+        for (;;) {
+          sr = await runAgent({ prompt: sprompt, threadId: sthread, signal, routeProfile, onItem: (item) => emit({ type: 'item', run, agent: d.id, item }) });
+          sthread = sr.threadId;
+          if (sr.error) break;
+          const siguiente = await quizaPreguntar(sr, { run, agent: sub, name: sub.name, hechas });
+          if (!siguiente) break;
+          hechas += 1;
+          sprompt = siguiente;
+        }
+        let out = sr.error ? `ERROR: ${sr.error}` : quitarPreguntas(sr.text);
+        if (sr.generated?.length) out += `\n\n${sr.generated.map((g) => `![imagen generada](${g})`).join('\n')}`;
+        chat.messages.push({ role: 'subagent', agent: d.id, text: out, at: Date.now() });
+        emit({ type: 'message', run, agent: d.id, name: sub.name, sub: true, text: out });
+        results.push(`## ${d.id}\n${out}`);
+        saveChat(chat);
+      }
+      prompt = `Resultados de los subagentes:\n\n${results.join('\n\n')}\n\nIntegra estos resultados y responde al usuario. Delega otra vez solo si es imprescindible.`;
     }
-
-    const delegations = [...r.text.matchAll(DELEGATE_RE)]
-      .map((m) => ({ id: m[1].toLowerCase(), task: m[2].trim() }))
-      .filter((d) => team.some((a) => a.id === d.id))
-      .slice(0, config.maxDelegations);
-    let visible = r.text.replace(DELEGATE_RE, '').trim();
-    if (r.generated?.length) visible += `\n\n${r.generated.map((g) => `![imagen generada](${g})`).join('\n')}`;
-    if (visible) chat.messages.push({ role: 'assistant', agent: principal.id, text: visible, at: Date.now() });
-    emit({ type: 'message', agent: principal.id, name: principal.name, text: visible });
-
-    if (!delegations.length || round === MAX_ROUNDS) break;
-
-    const results = [];
-    for (const d of delegations) {
-      if (signal?.aborted) return;
-      const sub = getAgent(d.id);
-      chat.messages.push({ role: 'delegation', agent: d.id, text: d.task, at: Date.now() });
-      emit({ type: 'delegation', from: principal.id, agent: d.id, name: sub.name, task: d.task });
-      const sr = await runAgent({ prompt: subagentPrompt(sub, d.task), signal, routeProfile, onItem: (item) => emit({ type: 'item', agent: d.id, item }) });
-      let out = sr.error ? `ERROR: ${sr.error}` : sr.text;
-      if (sr.generated?.length) out += `\n\n${sr.generated.map((g) => `![imagen generada](${g})`).join('\n')}`;
-      chat.messages.push({ role: 'subagent', agent: d.id, text: out, at: Date.now() });
-      emit({ type: 'message', agent: d.id, name: sub.name, sub: true, text: out });
-      results.push(`## ${d.id}\n${out}`);
-      saveChat(chat);
-    }
-    prompt = `Resultados de los subagentes:\n\n${results.join('\n\n')}\n\nIntegra estos resultados y responde al usuario. Delega otra vez solo si es imprescindible.`;
+  } catch (e) {
+    if (e.message !== 'Detenido') throw e;
+    saveChat(chat);
+    emit({ type: 'error', text: 'Detenido' });
+    return;
   }
   saveChat(chat);
   emit({ type: 'done', chatId: chat.id });

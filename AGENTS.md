@@ -23,6 +23,13 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
 - Mientras la IA espera tu permiso (modo "pregúntame antes"), la inactividad no corta la tarea; el límite total sí.
 - Pruebas: `test/vigilante.test.js` (requiere Linux/macOS por los grupos de procesos POSIX).
 
+## Panel En vivo, preguntas y Telegram
+- `server/agentes.js` sigue cada tarea por agente. Cada ejecución lleva una clave `run` (`p` el principal, `d1`, `d2`… cada delegación) en los eventos `turn`, `item`, `delegation` y `message`; respétala si cambias `codex.js`.
+- `server/preguntas.js`: protocolo `@preguntar: <pregunta>`. Espera 30 min, máximo 3 por agente y tarea; si no hay respuesta el agente sigue con lo más prudente.
+- El servidor manda el evento `panel` (como mucho una vez por segundo) con la tarea activa, la cola, las recientes (`data/recientes.json`) y `necesitan`.
+- `server/telegram-bot.js`: botones de permiso (`p1:<id>` / `p0:<id>`) y respuestas a preguntas. Solo se acepta tu chat privado (`chat.type === 'private'` y `from.id` igual al chat guardado). Solo hace `getUpdates` mientras hay algo pendiente.
+- Pruebas: `test/panel.test.js` y `test/flujo.test.js` (un Codex de mentira que delega y pregunta).
+
 ## Reglas
 - Español en la interfaz, comentarios y documentación.
 - Sin dependencias nuevas salvo que sean imprescindibles; nada de pasos de build en el frontend.

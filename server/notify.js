@@ -24,21 +24,39 @@ export function publicSettings() {
     notifyOn: s.notifyOn || 'all', // all | errors | off
     pushDevices: (s.pushSubs || []).length,
     askBefore: s.askBefore !== false, // modo "pregúntame antes" (por defecto activo)
+    telegramAprobar: s.telegramAprobar !== false, // responder permisos y preguntas desde Telegram (por defecto sí)
   };
 }
 
 const TOKEN_RE = /^\d{5,15}:[A-Za-z0-9_-]{20,80}$/;
 
-async function tg(token, method, body) {
+/** Llama a la API de Telegram. `signal` permite cortar una espera larga (getUpdates). */
+export async function tg(token, method, body, { timeoutMs = 15_000, signal } = {}) {
   if (!TOKEN_RE.test(token || '')) throw new Error('El token del bot no tiene el formato correcto');
-  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body || {}),
-    signal: AbortSignal.timeout(15_000),
-  });
+  // Se corta por tiempo o cuando lo pide quien llama (sin AbortSignal.any, que no está en todos los Node 20).
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const cortar = () => ctrl.abort();
+  signal?.addEventListener('abort', cortar, { once: true });
+  if (signal?.aborted) ctrl.abort();
+  let res;
+  try {
+    res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+      signal: ctrl.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cortar);
+  }
   const data = await res.json().catch(() => ({}));
-  if (!data.ok) throw new Error(data.description || `Telegram respondió ${res.status}`);
+  if (!data.ok) {
+    const e = new Error(data.description || `Telegram respondió ${res.status}`);
+    e.code = data.error_code || res.status;
+    throw e;
+  }
   return data.result;
 }
 
@@ -59,10 +77,11 @@ export async function detectChat() {
   return { chatId: String(chat.id), name: chat.first_name || chat.title || chat.username || '' };
 }
 
-export async function sendTelegram(text) {
+/** Envía un mensaje a tu chat. `extra` permite añadir botones (reply_markup). Devuelve el mensaje enviado. */
+export async function sendTelegram(text, extra = {}) {
   const { telegramToken, telegramChatId } = getSettings();
   if (!telegramToken || !telegramChatId) throw new Error('Telegram no está configurado');
-  return tg(telegramToken, 'sendMessage', { chat_id: telegramChatId, text: text.slice(0, 4000), disable_web_page_preview: true });
+  return tg(telegramToken, 'sendMessage', { chat_id: telegramChatId, text: text.slice(0, 4000), disable_web_page_preview: true, ...extra });
 }
 
 // ---------- Avisos de la app en el móvil (Web Push) ----------

@@ -159,7 +159,8 @@ $$('.bottomnav button').forEach((b) => b.addEventListener('click', () => {
   $$('.bottomnav button').forEach((x) => x.classList.toggle('active', x === b));
   if (b.dataset.view === 'terminal') setTimeout(fitTerm, 50);
   if (b.dataset.view === 'files') openTab('files');
-  if (b.dataset.view === 'library' && $('.tab.active')?.dataset.tab === 'files') openTab('agents');
+  if (b.dataset.view === 'live') openTab('live');
+  if (b.dataset.view === 'library' && ['files', 'live'].includes($('.tab.active')?.dataset.tab)) openTab('agents');
 }));
 
 /* ---------------- Librería: agentes y skills ---------------- */
@@ -328,7 +329,11 @@ async function openChat(id) {
     else if (m.role === 'delegation') addDelegation(name(m.agent), m.text);
     else if (m.role === 'error') addMsg('err', 'Error', m.text);
     else if (m.role === 'snapshot') addSnapshot(m);
+    else if (m.role === 'pregunta') addMsg('sub', `❓ ${name(m.agent)} pregunta`, m.text);
+    else if (m.role === 'respuesta') addMsg('respuesta', 'Tu respuesta', m.text);
   }
+  // Una pregunta de este chat que aún espera: se vuelve a pintar con su caja para contestar.
+  for (const q of preguntasPendientes.values()) if (q.chatId === chatId) addPregunta(q, true);
 }
 
 /* ---------------- Chat en vivo ---------------- */
@@ -398,6 +403,9 @@ function connectChat() {
     // Las preguntas de permiso se enseñan siempre, aunque estés mirando otro chat: la tarea está parada esperándote.
     if (ev.type === 'permiso') { addPermiso(ev); return; }
     if (ev.type === 'permiso-resuelto') { permisoResuelto(ev); return; }
+    if (ev.type === 'pregunta') { addPregunta(ev); return; }
+    if (ev.type === 'pregunta-resuelta') { preguntaResuelta(ev); return; }
+    if (ev.type === 'panel') { renderPanel(ev); return; }
     if (ev.chatId && ev.chatId !== chatId) return; // es de otro chat
     if (ev.type === 'running') { setBusy(true); thinkingEl.textContent = 'Trabajando (sigue en el servidor)'; box.appendChild(thinkingEl); scroll(); }
     else if (ev.type === 'turn') { activity = null; items.clear(); thinkingEl.textContent = `${ev.name} trabajando`; box.appendChild(thinkingEl); scroll(); }
@@ -585,6 +593,131 @@ function permisoResuelto(ev) {
   permisoEls.delete(ev.id);
 }
 
+/* ---------------- Preguntas de los agentes (@preguntar) ---------------- */
+const preguntaEls = new Map();
+const preguntasPendientes = new Map();
+function enviarRespuesta(id, texto) {
+  if (!texto.trim() || ws?.readyState !== 1) return false;
+  ws.send(JSON.stringify({ type: 'pregunta', id, respuesta: texto.trim() }));
+  return true;
+}
+function addPregunta(q, repintar = false) {
+  preguntasPendientes.set(q.id, q);
+  if (preguntaEls.get(q.id)?.isConnected) return;
+  clearEmpty();
+  const el = document.createElement('div');
+  el.className = 'pregunta';
+  const otro = q.chatId && q.chatId !== chatId ? '<span class="muted tiny">(de otro chat)</span>' : '';
+  el.innerHTML = `<div class="row"><b>❓ ${esc(q.name)} pregunta</b> ${otro}</div>
+    <div class="body">${md(q.pregunta)}</div>
+    <div class="acts stack"><textarea rows="2" placeholder="Tu respuesta…"></textarea>
+    <div class="row"><button class="btn primary small" data-responder>Responder</button>
+    <span class="muted tiny">La tarea espera tu respuesta (30 min como máximo).</span></div></div>`;
+  el.querySelector('[data-responder]').addEventListener('click', () => {
+    const t = el.querySelector('textarea');
+    if (enviarRespuesta(q.id, t.value)) el.querySelectorAll('button, textarea').forEach((b) => { b.disabled = true; });
+  });
+  preguntaEls.set(q.id, el);
+  box.appendChild(el); scroll();
+  if (!repintar && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    try { new Notification(`❓ ${q.name} pregunta`, { body: q.pregunta.slice(0, 140) }); } catch { /* sin avisos */ }
+  }
+}
+const MOTIVO_PREGUNTA = { tiempo: '⌛ Sin respuesta en 30 min: siguió con lo más prudente', detenido: '■ Tarea detenida' };
+function preguntaResuelta(ev) {
+  preguntasPendientes.delete(ev.id);
+  const el = preguntaEls.get(ev.id);
+  if (!el) return;
+  el.classList.add(ev.respuesta ? 'ok' : 'no');
+  const acts = el.querySelector('.acts');
+  if (acts) acts.outerHTML = ev.respuesta ? `<div class="tiny"><b>Tu respuesta:</b> ${esc(ev.respuesta)}</div>` : `<div class="muted tiny">${MOTIVO_PREGUNTA[ev.motivo] || 'Cerrada'}</div>`;
+  preguntaEls.delete(ev.id);
+}
+
+/* ---------------- En vivo: quién trabaja en qué y qué te necesita ---------------- */
+const ESTADO = {
+  trabajando: '🟢 Trabajando', esperando: '⏳ Espera a sus ayudantes', permiso: '🛑 Espera tu permiso', pregunta: '❓ Espera tu respuesta',
+  terminado: '✅ Terminado', fallo: '❌ Falló', detenido: '■ Detenido',
+};
+const hace = (t) => {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h`;
+  return `${Math.floor(s / 86400)} d`;
+};
+function irAlChat(id) {
+  if (!id) return;
+  openChat(id).then(() => $('.bottomnav [data-view="chat"]').click());
+}
+function needCard(n) {
+  const el = document.createElement('div');
+  el.className = `need-card ${n.tipo}`;
+  el.dataset.id = n.id;
+  const abrir = n.chatId ? '<button class="btn small" data-abrir>Abrir chat</button>' : '';
+  if (n.tipo === 'permiso') {
+    el.innerHTML = `<b>🛑 ${esc(n.agente)} pide permiso</b><pre>${esc(n.texto)}</pre><div class="muted tiny">en ${esc(n.detalle)} · hace ${hace(n.at)}</div>
+      <div class="row"><button class="btn small danger-btn" data-ok="1">Permitir</button><button class="btn small" data-ok="0">No</button>${abrir}</div>`;
+  } else if (n.tipo === 'pregunta') {
+    el.innerHTML = `<b>❓ ${esc(n.agente)} pregunta</b><div>${esc(n.texto)}</div>
+      <textarea rows="2" placeholder="Tu respuesta…"></textarea>
+      <div class="row"><button class="btn primary small" data-responder>Responder</button>${abrir}</div>`;
+  } else {
+    el.innerHTML = `<b>❌ Falló: ${esc(n.texto)}</b>${n.detalle ? `<pre>${esc(n.detalle)}</pre>` : ''}<div class="muted tiny">hace ${hace(n.at)}</div>
+      <div class="row">${abrir}<button class="btn small" data-visto>Visto</button></div>`;
+  }
+  el.addEventListener('click', (e) => {
+    const t = e.target;
+    if (t.dataset.abrir !== undefined) return irAlChat(n.chatId);
+    if (ws?.readyState !== 1) return;
+    if (t.dataset.ok != null) { el.querySelectorAll('button').forEach((b) => { b.disabled = true; }); ws.send(JSON.stringify({ type: 'permiso', id: n.id, ok: t.dataset.ok === '1' })); }
+    if (t.dataset.responder !== undefined && enviarRespuesta(n.id, el.querySelector('textarea').value)) el.querySelectorAll('button, textarea').forEach((b) => { b.disabled = true; });
+    if (t.dataset.visto !== undefined) ws.send(JSON.stringify({ type: 'visto', id: n.id }));
+  });
+  return el;
+}
+function renderNecesitan(lista) {
+  const nb = $('#needBox');
+  // Solo se añaden o quitan tarjetas: así no se borra lo que estés escribiendo en una respuesta.
+  const ids = new Set(lista.map((n) => n.id));
+  for (const el of $$('.need-card', nb)) if (!ids.has(el.dataset.id)) el.remove();
+  const tengo = new Set($$('.need-card', nb).map((el) => el.dataset.id));
+  for (const n of lista) if (!tengo.has(n.id)) nb.appendChild(needCard(n));
+  let head = $('.need-title, .need-none', nb);
+  if (!head) { head = document.createElement('div'); nb.prepend(head); }
+  head.className = lista.length ? 'need-title' : 'need-none';
+  head.textContent = lista.length ? `Te necesitan (${lista.length})` : 'Nada te espera ahora.';
+  for (const b of $$('[data-need-count]')) { b.textContent = lista.length; b.classList.toggle('hidden', !lista.length); }
+  document.title = lista.length ? `(${lista.length}) CubaXnova Studio` : 'CubaXnova Studio';
+}
+function agenteHTML(a) {
+  return `<div class="agente ${esc(a.estado)} ${a.parent ? 'hijo' : ''}">
+    <div class="a-top"><b>${esc(a.name)}</b><span class="a-est">${ESTADO[a.estado] || esc(a.estado)}</span>
+      <span class="muted tiny">${a.endedAt ? '' : `desde hace ${hace(a.startedAt)}`}</span></div>
+    ${a.task ? `<div class="a-task">Tarea: ${esc(a.task)}</div>` : ''}
+    ${a.estado === 'terminado' || a.estado === 'fallo' ? (a.resultado ? `<div class="a-paso">${esc(a.resultado)}</div>` : '') : a.paso ? `<div class="a-paso">${esc(a.paso)}</div>` : ''}
+  </div>`;
+}
+function renderPanel(p) {
+  renderNecesitan(p.necesitan || []);
+  const now = $('#liveNow');
+  const a = p.activo;
+  now.innerHTML = a ? `<div class="live-head"><b>${esc(a.title)}</b>
+      <span class="muted tiny">${esc(a.provider === 'claude' ? 'Claude Code' : 'Codex')} · ${esc(a.routeProfile === 'freellmapi' ? 'FreeLLMAPI' : 'Nativo')} · empezó hace ${hace(a.startedAt)}${a.cancelling ? ' · cancelando…' : ''}</span>
+      ${a.chatId ? `<button class="btn small" data-abrir="${esc(a.chatId)}">Abrir chat</button>` : ''}</div>
+      ${(a.agentes || []).map(agenteHTML).join('') || '<p class="muted tiny">Preparando…</p>'}`
+    : '<p class="muted">Ningún agente está trabajando.</p>';
+  const cola = p.cola || [];
+  $('#liveQueue').innerHTML = cola.length ? `<div class="muted tiny">En cola: ${cola.map((c, i) => `${i + 1}. ${esc(c.text.slice(0, 60))}`).join(' · ')}</div>` : '';
+  const rec = p.recientes || [];
+  $('#liveRecent').innerHTML = rec.map((r) => `<li class="item" data-abrir="${esc(r.chatId || '')}">
+    <div class="name">${ESTADO[r.estado]?.split(' ')[0] || ''} ${esc(r.title)}</div>
+    <div class="desc">hace ${hace(r.endedAt)} · ${esc((r.agentes || []).map((x) => x.name.split(' · ')[0]).join(', '))}</div></li>`).join('')
+    || '<p class="muted">Aún no hay tareas terminadas.</p>';
+}
+$('#liveNow').addEventListener('click', (e) => { const id = e.target.dataset.abrir; if (id) irAlChat(id); });
+$('#liveRecent').addEventListener('click', (e) => { const li = e.target.closest('[data-abrir]'); if (li?.dataset.abrir) irAlChat(li.dataset.abrir); });
+
 $('#queueBox').addEventListener('click', (e) => {
   const id = e.target.dataset.unqueue;
   if (id && ws?.readyState === 1) ws.send(JSON.stringify({ type: 'unqueue', id }));
@@ -600,7 +733,12 @@ async function loadSettings() {
   $('#tgToken').placeholder = st.telegramToken || 'Token del bot (123456:ABC…)';
   $('#tgMode').value = st.notifyOn;
   $('#askBefore').checked = st.askBefore !== false;
+  $('#tgAprobar').checked = st.telegramAprobar !== false;
 }
+$('#tgAprobar').addEventListener('change', async (e) => {
+  try { await api('/settings', { method: 'POST', body: { telegramAprobar: e.target.checked } }); tgMsg(e.target.checked ? 'Podrás contestar desde Telegram.' : 'Los avisos llegan sin botones: contestas en Studio.', true); }
+  catch (err) { tgMsg(err.message); e.target.checked = !e.target.checked; }
+});
 $('#askBefore').addEventListener('change', async (e) => {
   try { await api('/settings', { method: 'POST', body: { askBefore: e.target.checked } }); addNote(e.target.checked ? '🛑 Modo "pregúntame antes" activado: se aplica desde la próxima tarea.' : '⚠ Modo "pregúntame antes" apagado: la IA ejecutará todo sin preguntar.'); }
   catch (err) { alert(err.message); e.target.checked = !e.target.checked; }

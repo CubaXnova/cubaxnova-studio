@@ -15,6 +15,9 @@ import { attachTerminal } from './terminal.js';
 import crypto from 'node:crypto';
 import * as notify from './notify.js';
 import * as permisos from './permisos.js';
+import * as preguntas from './preguntas.js';
+import { nuevoSeguimiento } from './agentes.js';
+import * as bot from './telegram-bot.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -137,6 +140,7 @@ api.post('/settings', wrap((req) => {
   if (typeof b.askBefore === 'boolean') notify.saveSettings({ askBefore: b.askBefore });
   if (b.telegramToken) notify.setToken(b.telegramToken);
   if (b.notifyOn && ['all', 'errors', 'off'].includes(b.notifyOn)) notify.saveSettings({ notifyOn: b.notifyOn });
+  if (typeof b.telegramAprobar === 'boolean') notify.saveSettings({ telegramAprobar: b.telegramAprobar });
   if (b.clearTelegram) notify.saveSettings({ telegramToken: '', telegramChatId: '' });
   return notify.publicSettings();
 }));
@@ -148,7 +152,8 @@ api.post('/push/test', wrap(async () => {
   if (!n) throw new Error('No hay ningún móvil suscrito o no se pudo enviar.');
   return { sent: n };
 }));
-api.post('/telegram/detect', wrap(() => notify.detectChat()));
+// Detectar el chat usa getUpdates igual que el bot de aprobaciones: se le pausa un momento para no chocar.
+api.post('/telegram/detect', wrap(async () => { bot.pausar(); return notify.detectChat(); }));
 api.post('/telegram/test', wrap(async () => { await notify.sendTelegram('👋 Hola desde CubaXnova Studio. Los avisos funcionan.'); return { ok: true }; }));
 
 const cmdOut = (bin, args, env) => new Promise((resolve) => {
@@ -218,7 +223,7 @@ server.on('upgrade', (req, socket, head) => {
 // la tarea sigue y al volver se reengancha. Se ejecuta una tarea a la vez; las demás esperan en la COLA,
 // que se guarda en disco y sobrevive a reinicios.
 const chatClients = new Set();
-let job = null; // { chatId, title, controller, live: [], lastText, error }
+let job = null; // { chatId, title, controller, live: [], lastText, error, seguimiento }
 const QUEUE_FILE = path.join(config.dataDir, 'queue.json');
 let queue = [];
 try { queue = JSON.parse(fs.readFileSync(QUEUE_FILE, 'utf8')); } catch { queue = []; }
@@ -228,7 +233,7 @@ const pending = () => queue.filter((q) => q.id !== job?.id);
 const queueView = () => pending().map((q) => ({ id: q.id, chatId: q.chatId || null, text: q.text.slice(0, 120) }));
 
 function broadcast(ev) {
-  if (job && !['chat', 'queue'].includes(ev.type)) ev.chatId = ev.chatId || job.chatId;
+  if (job && !['chat', 'queue', 'panel'].includes(ev.type)) ev.chatId = ev.chatId || job.chatId;
   // Guardamos lo que va pasando en el turno actual para enseñarlo a quien se conecte a mitad.
   if (job) {
     if (ev.type === 'message') job.live = [];
@@ -243,8 +248,39 @@ const runningView = () => job ? {
   lastActivityAt: job.lastActivityAt, phase: job.phase,
   cancelling: job.controller.signal.aborted,
 } : null;
-const broadcastQueue = () => broadcast({ type: 'queue', items: queueView(), running: runningView() });
+const broadcastQueue = () => { broadcast({ type: 'queue', items: queueView(), running: runningView() }); broadcastPanel(); };
 setInterval(() => { if (job) broadcastQueue(); }, 5000).unref();
+
+// ---------- Panel "En vivo": quién trabaja en qué y qué te necesita ----------
+// Las últimas tareas terminadas se guardan en data/recientes.json (las fallidas salen en "Te necesitan" hasta que las marcas como vistas).
+const RECIENTES_FILE = path.join(config.dataDir, 'recientes.json');
+let recientes = [];
+try { recientes = JSON.parse(fs.readFileSync(RECIENTES_FILE, 'utf8')); } catch { recientes = []; }
+if (!Array.isArray(recientes)) recientes = [];
+const saveRecientes = () => fs.writeFileSync(RECIENTES_FILE, JSON.stringify(recientes.slice(0, 30), null, 1));
+
+function necesitanView() {
+  const quien = job?.seguimiento.nombreActivo() || 'La IA';
+  return [
+    ...permisos.listaPendientes().map((p) => ({ tipo: 'permiso', id: p.id, chatId: p.chatId, agente: quien, texto: p.cmd, detalle: p.cwd, at: p.at })),
+    ...preguntas.lista().map((q) => ({ tipo: 'pregunta', id: q.id, chatId: q.chatId, agente: q.name, texto: q.pregunta, at: q.at })),
+    ...recientes.filter((r) => r.estado === 'fallo' && !r.visto)
+      .map((r) => ({ tipo: 'fallo', id: r.id, chatId: r.chatId, agente: r.agentes?.[0]?.name || '', texto: r.title, detalle: r.error, at: r.endedAt })),
+  ].sort((a, b) => a.at - b.at);
+}
+const panelView = () => ({
+  type: 'panel',
+  activo: job ? { ...runningView(), agentes: job.seguimiento.vista({ permisoPendiente: permisos.hayPendientes() }) } : null,
+  cola: queueView(),
+  recientes: recientes.slice(0, 15),
+  necesitan: necesitanView(),
+});
+// Los pasos llegan muy seguidos: el panel se envía como mucho una vez por segundo.
+let panelTimer = null;
+function broadcastPanel() {
+  if (panelTimer) return;
+  panelTimer = setTimeout(() => { panelTimer = null; broadcast(panelView()); }, 400);
+}
 
 function enqueue(msg) {
   const files = Array.isArray(msg.files) ? msg.files.slice(0, 10).map(String) : [];
@@ -279,7 +315,7 @@ async function runJob(msg) {
   job = { id: msg.id, chatId: msg.chatId || null, title: msg.text.slice(0, 60),
     provider: msg.provider, routeProfile: msg.routeProfile, model: model || 'Predeterminado',
     startedAt: Date.now(), lastActivityAt: Date.now(), phase: 'Preparando archivos',
-    controller: new AbortController(), live: [], lastText: '', error: null };
+    controller: new AbortController(), live: [], lastText: '', error: null, seguimiento: nuevoSeguimiento() };
   broadcastQueue();
   const emit = (ev) => {
     job.lastActivityAt = Date.now();
@@ -293,14 +329,18 @@ async function runJob(msg) {
     }
     if (ev.type === 'message' && !ev.sub && ev.text) job.lastText = ev.text;
     if (ev.type === 'error') job.error = ev.text;
+    job.seguimiento.evento(ev);
     broadcast(ev);
+    if (['turn', 'item', 'delegation', 'message'].includes(ev.type)) broadcastPanel();
   };
+  // Un agente pregunta: la tarea espera tu respuesta (chat, panel o Telegram).
+  const preguntar = (p) => preguntas.pedir({ ...p, chatId: job?.chatId || null });
   try {
     await snaps.before(msg.text);
     if (job.controller.signal.aborted) { emit({ type: 'error', text: 'Detenido' }); return; }
     job.phase = 'Iniciando agente';
     job.lastActivityAt = Date.now();
-    await sendMessage({ chatId: msg.chatId, text: msg.text, files: msg.files || [], agentId: msg.agent, provider: msg.provider, routeProfile: msg.routeProfile, emit, signal: job.controller.signal });
+    await sendMessage({ chatId: msg.chatId, text: msg.text, files: msg.files || [], agentId: msg.agent, provider: msg.provider, routeProfile: msg.routeProfile, emit, signal: job.controller.signal, preguntar });
   } catch (e) {
     emit({ type: 'error', text: e.message });
   } finally {
@@ -315,6 +355,17 @@ async function runJob(msg) {
       addChatEntry(done.chatId, { role: 'snapshot', ...entry });
       broadcast({ type: 'snapshot', chatId: done.chatId, ...entry });
     }
+    done.seguimiento.cerrar(done.error);
+    recientes.unshift({
+      id: done.id, chatId: done.chatId, title: done.title, provider: done.provider,
+      startedAt: done.startedAt, endedAt: Date.now(),
+      estado: done.error ? (done.error === 'Detenido' ? 'detenido' : 'fallo') : 'terminado',
+      error: done.error && done.error !== 'Detenido' ? String(done.error).slice(0, 400) : null,
+      agentes: done.seguimiento.vista().map(({ run, name, parent, task, estado, resultado }) => ({ run, name, parent, task, estado, resultado })),
+      visto: !done.error || done.error === 'Detenido',
+    });
+    recientes = recientes.slice(0, 30);
+    try { saveRecientes(); } catch (e) { console.warn('No pude guardar recientes.json:', e.message); }
     job = null;
     broadcast({ type: 'idle', chatId: done.chatId });
     if (done.error !== 'Detenido') {
@@ -329,11 +380,18 @@ function handleChat(ws) {
   chatClients.add(ws);
   const send = (ev) => { if (ws.readyState === 1) ws.send(JSON.stringify(ev)); };
   send({ type: 'queue', items: queueView(), running: runningView() });
+  send(panelView());
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
-    if (msg.type === 'stop') { permisos.cancelarTodos(); job?.controller.abort(); return; }
+    if (msg.type === 'stop') { job?.controller.abort(); permisos.cancelarTodos(); preguntas.cancelarTodas(); return; }
     if (msg.type === 'permiso') { permisos.resolver(String(msg.id || ''), msg.ok === true); return; }
+    if (msg.type === 'pregunta') { preguntas.responder(String(msg.id || ''), String(msg.respuesta || '')); return; }
+    if (msg.type === 'visto') {
+      const r = recientes.find((x) => x.id === msg.id);
+      if (r && !r.visto) { r.visto = true; try { saveRecientes(); } catch { /* */ } broadcastPanel(); }
+      return;
+    }
     if (msg.type === 'unqueue') { queue = queue.filter((q) => q.id !== msg.id || q.id === job?.id); saveQueue(); broadcastQueue(); return; }
     if (msg.type === 'attach') {
       // Al (re)conectar: si hay una tarea en marcha en este chat, se reenvía su estado.
@@ -342,6 +400,7 @@ function handleChat(ws) {
         for (const ev of job.live) send(ev);
       } else send({ type: 'idle', chatId: msg.chatId || null, quiet: true });
       for (const p of permisos.listaPendientes()) send({ type: 'permiso', ...p });
+      for (const q of preguntas.lista()) send({ type: 'pregunta', ...q });
       return;
     }
     if (msg.type !== 'send') return;
@@ -359,13 +418,33 @@ function handleChat(ws) {
 }
 
 // Preguntas del modo "pregúntame antes": se enseñan en el chat y, si no estás mirando, te avisan al móvil/Telegram.
+// En Telegram llegan con botones Permitir / No (ver telegram-bot.js).
 permisos.alAvisar((ev) => {
   broadcast(ev);
+  broadcastPanel();
   if (ev.type === 'permiso') {
-    const texto = `La IA pide permiso para: ${ev.cmd}`;
-    notify.sendPush({ title: '🛑 Studio pide permiso', body: texto, url: ev.chatId ? `/?chat=${ev.chatId}` : '/' }).catch(() => {});
-    if (notify.getSettings().notifyOn !== 'off') notify.sendTelegram(`🛑 ${texto}\n\nEntra en Studio para permitirlo o no (espera 15 min).`).catch(() => {});
-  }
+    const quien = job?.seguimiento.nombreActivo() || 'La IA';
+    notify.sendPush({ title: '🛑 Studio pide permiso', body: `${quien}: ${ev.cmd}`, url: ev.chatId ? `/?chat=${ev.chatId}` : '/' }).catch(() => {});
+    if (notify.getSettings().notifyOn !== 'off') bot.avisarPermiso({ ...ev, agente: quien }).catch((e) => console.warn('Telegram:', e.message));
+  } else if (ev.type === 'permiso-resuelto') bot.cerrarAviso('permiso', ev.id, ev.ok ? '✅ Permitido' : ev.motivo === 'tiempo' ? '⌛ Sin respuesta: no se ejecutó' : '❌ No permitido');
+});
+
+// Preguntas de los agentes (@preguntar): igual que los permisos, pero esperan un texto.
+preguntas.alAvisar((ev) => {
+  job?.seguimiento.evento(ev);
+  broadcast(ev);
+  broadcastPanel();
+  if (ev.type === 'pregunta') {
+    notify.sendPush({ title: `❓ ${ev.name} pregunta`, body: ev.pregunta, url: ev.chatId ? `/?chat=${ev.chatId}` : '/' }).catch(() => {});
+    if (notify.getSettings().notifyOn !== 'off') bot.avisarPregunta(ev).catch((e) => console.warn('Telegram:', e.message));
+  } else if (ev.type === 'pregunta-resuelta') bot.cerrarAviso('pregunta', ev.id, ev.respuesta ? '✅ Respondida' : '⌛ Sin respuesta: siguió con lo más prudente');
+});
+
+// Bot de Telegram: tus botones y respuestas llegan aquí. Solo escucha mientras hay algo esperándote.
+bot.iniciar({
+  hayAlgoPendiente: () => permisos.hayPendientes() || preguntas.hayPendientes(),
+  alPermiso: (id, ok) => permisos.resolver(id, ok),
+  alResponder: (id, texto) => preguntas.responder(id, texto),
 });
 
 // Si quedaron tareas en la cola (p. ej. tras actualizar Studio), se retoman solas.
