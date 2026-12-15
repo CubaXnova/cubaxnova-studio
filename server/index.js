@@ -21,6 +21,7 @@ import * as bot from './telegram-bot.js';
 import * as rutinas from './rutinas.js';
 import * as memoria from './memoria.js';
 import * as plantillas from './plantillas.js';
+import { buscarChats } from './buscar.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -178,6 +179,8 @@ api.post('/settings', wrap((req) => {
   if (b.telegramToken) notify.setToken(b.telegramToken);
   if (b.notifyOn && ['all', 'errors', 'off'].includes(b.notifyOn)) notify.saveSettings({ notifyOn: b.notifyOn });
   if (typeof b.telegramAprobar === 'boolean') notify.saveSettings({ telegramAprobar: b.telegramAprobar });
+  // Al activar las tareas desde Telegram se apunta la hora: lo que escribiste antes al bot no arranca nada.
+  if (typeof b.telegramTareas === 'boolean') notify.saveSettings({ telegramTareas: b.telegramTareas, ...(b.telegramTareas ? { telegramTareasDesde: Date.now() } : {}) });
   if (b.clearTelegram) notify.saveSettings({ telegramToken: '', telegramChatId: '' });
   return notify.publicSettings();
 }));
@@ -234,6 +237,9 @@ api.get('/status', wrap(async () => {
     gatewayConfigured: Boolean(config.freellmapiApiKey),
   };
 }));
+
+// Buscar en todos los chats (título y mensajes).
+api.get('/buscar', wrap((req) => ({ resultados: buscarChats(req.query.q) })));
 
 // Memoria del proyecto: notas que cada agente lee al empezar.
 api.get('/memoria', wrap(() => ({ texto: memoria.leer(), max: memoria.MAX })));
@@ -298,7 +304,7 @@ try { queue = JSON.parse(fs.readFileSync(QUEUE_FILE, 'utf8')); } catch { queue =
 const saveQueue = () => fs.writeFileSync(QUEUE_FILE, JSON.stringify(queue, null, 1));
 // La tarea en marcha sigue en queue.json hasta que termina: si Studio se reinicia a mitad, se retoma al arrancar.
 const pending = () => queue.filter((q) => q.id !== job?.id);
-const queueView = () => pending().map((q) => ({ id: q.id, chatId: q.chatId || null, text: q.text.slice(0, 120), rutina: q.rutina?.nombre || null }));
+const queueView = () => pending().map((q) => ({ id: q.id, chatId: q.chatId || null, text: q.text.slice(0, 120), rutina: q.rutina?.nombre || null, origen: q.origen || null }));
 
 function broadcast(ev) {
   if (job && !['chat', 'queue', 'panel'].includes(ev.type)) ev.chatId = ev.chatId || job.chatId;
@@ -314,7 +320,7 @@ const runningView = () => job ? {
   id: job.id, chatId: job.chatId, title: job.title, provider: job.provider,
   routeProfile: job.routeProfile, model: job.model, startedAt: job.startedAt,
   lastActivityAt: job.lastActivityAt, phase: job.phase,
-  cancelling: job.controller.signal.aborted, rutina: job.rutina?.nombre || null,
+  cancelling: job.controller.signal.aborted, rutina: job.rutina?.nombre || null, origen: job.origen || null,
 } : null;
 const broadcastQueue = () => { broadcast({ type: 'queue', items: queueView(), running: runningView() }); broadcastPanel(); };
 setInterval(() => { if (job) broadcastQueue(); }, 5000).unref();
@@ -350,12 +356,12 @@ function broadcastPanel() {
   panelTimer = setTimeout(() => { panelTimer = null; broadcast(panelView()); }, 400);
 }
 
-// `rutina` solo lo pone el servidor (rutinas.js): lo que llega del navegador nunca la trae.
-function enqueue(msg, rutina = null) {
+// `rutina` y `origen` solo los pone el servidor (rutinas.js, bot de Telegram): lo que llega del navegador nunca los trae.
+function enqueue(msg, rutina = null, origen = null) {
   const files = Array.isArray(msg.files) ? msg.files.slice(0, 10).map(String) : [];
   const provider = msg.provider === 'claude' ? 'claude' : 'codex';
   const routeProfile = msg.routeProfile === 'freellmapi' ? 'freellmapi' : 'native';
-  queue.push({ id: crypto.randomUUID(), chatId: msg.chatId || null, text: String(msg.text).trim(), files, agent: msg.agent || null, provider, routeProfile, at: Date.now(), ...(rutina ? { rutina } : {}) });
+  queue.push({ id: crypto.randomUUID(), chatId: msg.chatId || null, text: String(msg.text).trim(), files, agent: msg.agent || null, provider, routeProfile, at: Date.now(), ...(rutina ? { rutina } : {}), ...(origen ? { origen } : {}) });
   saveQueue();
   broadcastQueue();
   runNext();
@@ -385,7 +391,7 @@ async function runJob(msg) {
     provider: msg.provider, routeProfile: msg.routeProfile, model: model || 'Predeterminado',
     startedAt: Date.now(), lastActivityAt: Date.now(), phase: 'Preparando archivos',
     controller: new AbortController(), live: [], lastText: '', error: null, seguimiento: nuevoSeguimiento(),
-    rutina: msg.rutina || null };
+    rutina: msg.rutina || null, origen: msg.origen || null };
   broadcastQueue();
   const emit = (ev) => {
     job.lastActivityAt = Date.now();
@@ -410,10 +416,11 @@ async function runJob(msg) {
     if (job.controller.signal.aborted) { emit({ type: 'error', text: 'Detenido' }); return; }
     job.phase = 'Iniciando agente';
     job.lastActivityAt = Date.now();
-    // Una rutina arranca sin que estés mirando: "pregúntame antes" va activo aunque lo tengas apagado.
-    permisos.forzarGuardia(Boolean(msg.rutina));
+    // Una rutina o una tarea de Telegram arranca sin que estés delante de Studio: "pregúntame antes" va activo aunque lo tengas apagado.
+    permisos.forzarGuardia(Boolean(msg.rutina) || msg.origen === 'telegram');
+    const titulo = msg.rutina ? `⏰ ${msg.rutina.nombre}` : msg.origen === 'telegram' ? `📱 ${msg.text.replace(/\s+/g, ' ').slice(0, 50)}` : null;
     await sendMessage({ chatId: msg.chatId, text: msg.text, files: msg.files || [], agentId: msg.agent, provider: msg.provider,
-      routeProfile: msg.routeProfile, emit, signal: job.controller.signal, preguntar, title: msg.rutina ? `⏰ ${msg.rutina.nombre}` : null });
+      routeProfile: msg.routeProfile, emit, signal: job.controller.signal, preguntar, title: titulo });
   } catch (e) {
     emit({ type: 'error', text: e.message });
   } finally {
@@ -431,7 +438,7 @@ async function runJob(msg) {
     }
     done.seguimiento.cerrar(done.error);
     recientes.unshift({
-      id: done.id, chatId: done.chatId, title: done.title, provider: done.provider, rutina: done.rutina?.nombre || null,
+      id: done.id, chatId: done.chatId, title: done.title, provider: done.provider, rutina: done.rutina?.nombre || null, origen: done.origen || null,
       startedAt: done.startedAt, endedAt: Date.now(),
       estado: done.error ? (done.error === 'Detenido' ? 'detenido' : 'fallo') : 'terminado',
       error: done.error && done.error !== 'Detenido' ? String(done.error).slice(0, 400) : null,
@@ -444,6 +451,10 @@ async function runJob(msg) {
     broadcast({ type: 'idle', chatId: done.chatId });
     if (done.error !== 'Detenido') {
       notify.notifyTask({ title: done.title, ok: !done.error, text: done.error || done.lastText, queued: pending().length, chatId: done.chatId });
+    }
+    // Rutinas encadenadas: al terminar una rutina pueden arrancar las que van detrás (entran en la cola).
+    if (done.rutina && done.error !== 'Detenido') {
+      try { rutinas.alTerminar(done.rutina, { ok: !done.error, respuesta: done.error || done.lastText }); } catch (e) { console.warn('Rutinas en cadena:', e.message); }
     }
     broadcastQueue();
     setTimeout(runNext, 1000);
@@ -519,7 +530,50 @@ bot.iniciar({
   hayAlgoPendiente: () => permisos.hayPendientes() || preguntas.hayPendientes(),
   alPermiso: (id, ok) => permisos.resolver(id, ok),
   alResponder: (id, texto) => preguntas.responder(id, texto),
+  alOrden: ordenTelegram,
 });
+
+/** Órdenes que llegan de tu chat de Telegram (solo si activaste "tareas desde Telegram"). Devuelve el texto de respuesta. */
+function ordenTelegram(comando, resto) {
+  if (comando === 'estado') {
+    const lineas = [];
+    if (job) {
+      const quien = job.seguimiento.nombreActivo() || 'La IA';
+      lineas.push(`▶ ${job.title}\n${quien} · ${job.phase} · lleva ${Math.round((Date.now() - job.startedAt) / 60000)} min`);
+    } else lineas.push('Ahora no hay ninguna tarea en marcha.');
+    const cola = pending();
+    if (cola.length) lineas.push(`En cola (${cola.length}): ${cola.slice(0, 5).map((q, i) => `${i + 1}. ${q.rutina ? `⏰ ${q.rutina.nombre}` : q.text.slice(0, 40)}`).join(' · ')}`);
+    const n = necesitanView().length;
+    if (n) lineas.push(`Te necesitan: ${n} (${n === 1 ? 'mírala' : 'míralas'} en Studio o contesta aquí a los avisos).`);
+    return lineas.join('\n\n');
+  }
+  let texto = null;
+  let agent = null;
+  if (comando === 'tarea') {
+    if (!resto) return 'Escribe /tarea y lo que quieres que haga. Ejemplo: /tarea revisa los errores del log de hoy';
+    const x = resto.startsWith('/') ? plantillas.expandir(resto) : null;
+    texto = x ? x.texto : resto;
+    agent = x?.agent || null;
+  } else {
+    // Un comando rápido de Studio (/revisar el login) también vale directamente.
+    const x = plantillas.expandir(`/${comando}${resto ? ` ${resto}` : ''}`);
+    if (x) { texto = x.texto; agent = x.agent; }
+  }
+  if (!texto) {
+    const rapidos = plantillas.todas().slice(0, 12).map((p) => `/${p.id}`).join(' ');
+    return ['Puedo hacer esto:', '/tarea <lo que quieres>: la pongo en la cola de Studio', '/estado: qué se está haciendo y qué te espera',
+      rapidos ? `Tus comandos rápidos: ${rapidos}` : ''].filter(Boolean).join('\n');
+  }
+  if (texto.length > 4000) return 'Es demasiado largo (máximo 4000 caracteres).';
+  if (pending().length >= 50) return 'La cola está llena (50 tareas). Espera a que avance.';
+  if (agent && !lib.getAgent(agent)?.enabled) agent = null;
+  enqueue({ text: texto, agent }, null, 'telegram');
+  const delante = pending().length - 1 + (job ? 1 : 0);
+  const avisos = notify.getSettings().notifyOn !== 'off';
+  return `📥 Anotada${delante ? `: tiene ${delante} delante` : ' y empezando'}. Va con "pregúntame antes": ${avisos
+    ? 'si quiere ejecutar algo, te pregunto aquí. Te aviso al terminar.'
+    : 'tienes los avisos de Telegram apagados, así que los permisos los das en Studio.'}`;
+}
 
 // Rutinas: entran en la misma cola. "En cola" incluye la que está en marcha (sigue en queue.json hasta acabar).
 rutinas.conectar({

@@ -28,6 +28,8 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
 - `server/preguntas.js`: protocolo `@preguntar: <pregunta>`. Espera 30 min, máximo 3 por agente y tarea; si no hay respuesta el agente sigue con lo más prudente.
 - El servidor manda el evento `panel` (como mucho una vez por segundo) con la tarea activa, la cola, las recientes (`data/recientes.json`) y `necesitan`.
 - `server/telegram-bot.js`: botones de permiso (`p1:<id>` / `p0:<id>`) y respuestas a preguntas. Solo se acepta tu chat privado (`chat.type === 'private'` y `from.id` igual al chat guardado). Solo hace `getUpdates` mientras hay algo pendiente.
+- Tareas desde Telegram: `interpretar()` devuelve `{ accion: 'orden' }` solo con `telegramTareas` activo, de tu chat privado y con
+  `message.date` reciente y posterior a `telegramTareasDesde`. `ordenTelegram()` en index.js encola con `origen: 'telegram'`, que fuerza la guardia.
 - Pruebas: `test/panel.test.js` y `test/flujo.test.js` (un Codex de mentira que delega y pregunta).
 
 ## Rutinas
@@ -37,6 +39,8 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
 - Límites: `maxDia` por rutina, `MAX_DIA_TOTAL` (40), no repetir si sigue en cola, pausa global. Mientras corre una tarea de rutina,
   `permisos.forzarGuardia(true)` deja "pregúntame antes" activo; se apaga en el `finally` de `runJob`.
 - De GitHub solo se pasan campos con forma conocida (repo, rama, commit, flujo, enlace a github.com). Lo que llega de un webhook va marcado como datos.
+- Cadenas (`tipo: 'cadena'`, `tras: { id, cuando }`): `alTerminar(rutina, { ok, respuesta })` se llama desde el `finally` de `runJob`.
+  La profundidad viaja en `msg.rutina.profundidad`; `MAX_CADENA` (5) corta las cadenas largas y `guardarRutina` rechaza los círculos.
 - Pruebas: `test/rutinas.test.js`.
 
 ## Cambios por archivo, comandos rápidos y memoria
@@ -44,6 +48,7 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
   solo aceptan rutas que cambió esa foto. `deshacerArchivo` se niega si el archivo cambió después o tiene cambios sin guardar, y deja un commit `Studio: deshacer …`.
 - `server/plantillas.js`: comandos `/id` en `data/plantillas.json`; `expandir()` solo actúa si el mensaje empieza por `/`. La web expande antes de enviar.
 - `server/memoria.js`: `data/memoria.md` (permisos 600). `bloque()` se añade en `principalPrompt` y `subagentPrompt` de `codex.js`.
+- `server/buscar.js`: `GET /api/buscar?q=` lee los chats del disco (sin índice, máx. 500 chats y 40 resultados).
 - Pruebas: `test/cambios.test.js`.
 
 ## Reglas

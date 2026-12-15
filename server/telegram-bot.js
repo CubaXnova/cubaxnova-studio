@@ -5,10 +5,14 @@
 //   - Solo se aceptan pulsaciones y respuestas de TU chat privado con el bot (el que detectó Studio).
 //     Si el chat guardado es un grupo, los avisos llegan pero sin botones: hay que contestar en Studio.
 //   - Cada botón lleva el id único del permiso: una pulsación vieja no puede aprobar otra cosa.
-//   - El bot solo escucha (getUpdates) mientras hay algo esperándote. Se puede apagar en Ajustes.
+//   - El bot solo escucha (getUpdates) mientras hay algo esperándote, o siempre si activas "tareas desde Telegram".
+//   - Tareas desde Telegram (/tarea, /estado): apagado por defecto. Solo tu chat privado, solo mensajes de
+//     después de activarlo y de los últimos minutos (un mensaje viejo guardado en Telegram no arranca nada).
+//     Esas tareas van con "pregúntame antes" activo, como las rutinas.
 import { getSettings, sendTelegram, tg } from './notify.js';
 
 const ESPERA_S = 25; // espera larga de getUpdates
+export const VIEJO_MS = 5 * 60_000; // un mensaje más viejo que esto no arranca tareas
 const avisos = new Map(); // `${tipo}:${id}` -> { messageId, texto }
 const porMensaje = new Map(); // messageId -> id de la pregunta (para las respuestas)
 let ctrl = null;
@@ -22,12 +26,16 @@ const corto = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.
 export function aprobarActivo(s = getSettings()) {
   return Boolean(s.telegramToken && s.telegramChatId && s.telegramAprobar !== false && /^\d+$/.test(String(s.telegramChatId)));
 }
+/** ¿Se pueden mandar tareas desde Telegram? Además de lo anterior, hay que activarlo a propósito. */
+export function tareasActivas(s = getSettings()) {
+  return aprobarActivo(s) && s.telegramTareas === true;
+}
 
 /**
  * Lee un update de Telegram y dice qué hacer. Función pura (se prueba sin red).
  * Devuelve { accion: 'permiso', id, ok, callbackId } | { accion: 'respuesta', messageId, texto } | { accion: 'ignorar', callbackId? }.
  */
-export function interpretar(update, chatId) {
+export function interpretar(update, chatId, { tareas = false, desde = 0, ahora = Date.now() } = {}) {
   const mio = (chat, from) => chat?.type === 'private' && String(chat.id) === String(chatId) && String(from?.id) === String(chatId);
   const cq = update?.callback_query;
   if (cq) {
@@ -38,6 +46,14 @@ export function interpretar(update, chatId) {
   const msg = update?.message;
   if (msg && msg.reply_to_message && typeof msg.text === 'string' && msg.text.trim() && mio(msg.chat, msg.from)) {
     return { accion: 'respuesta', messageId: msg.reply_to_message.message_id, texto: msg.text.trim() };
+  }
+  // Órdenes (/tarea, /estado…): solo con la opción activa, de tu chat privado y recientes.
+  if (tareas && msg && !msg.reply_to_message && typeof msg.text === 'string' && mio(msg.chat, msg.from)) {
+    const fecha = Number(msg.date) * 1000;
+    if (!fecha || fecha < ahora - VIEJO_MS || fecha < desde - 1000) return { accion: 'ignorar' };
+    const m = /^\/([a-z0-9][a-z0-9-]{0,29})(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(msg.text.trim());
+    if (!m) return { accion: 'orden', comando: 'ayuda', resto: '' };
+    return { accion: 'orden', comando: m[1].toLowerCase(), resto: (m[2] || '').trim() };
   }
   return { accion: 'ignorar' };
 }
@@ -84,12 +100,13 @@ export function pausar(ms = 15_000) {
 }
 
 /** Bucle del bot. `hayAlgoPendiente` evita escuchar cuando no hay nada que contestar. */
-export function iniciar({ hayAlgoPendiente, alPermiso, alResponder }) {
+export function iniciar({ hayAlgoPendiente, alPermiso, alResponder, alOrden = null }) {
   if (process.env.STUDIO_SIN_BOT === '1') return; // pruebas
   (async () => {
     for (;;) {
       const s = getSettings();
-      if (Date.now() < pausadoHasta || !aprobarActivo(s) || !hayAlgoPendiente()) { await dormir(3000); continue; }
+      const escuchar = hayAlgoPendiente() || (alOrden && tareasActivas(s));
+      if (Date.now() < pausadoHasta || !aprobarActivo(s) || !escuchar) { await dormir(3000); continue; }
       ctrl = new AbortController();
       try {
         const updates = await tg(s.telegramToken, 'getUpdates',
@@ -97,7 +114,7 @@ export function iniciar({ hayAlgoPendiente, alPermiso, alResponder }) {
           { timeoutMs: (ESPERA_S + 10) * 1000, signal: ctrl.signal });
         for (const u of updates) {
           offset = Math.max(offset, u.update_id + 1);
-          await atender(u, s, { alPermiso, alResponder });
+          await atender(u, s, { alPermiso, alResponder, alOrden });
         }
       } catch (e) {
         if (ctrl.signal.aborted) continue; // pausado a propósito
@@ -109,8 +126,8 @@ export function iniciar({ hayAlgoPendiente, alPermiso, alResponder }) {
   })();
 }
 
-async function atender(u, s, { alPermiso, alResponder }) {
-  const r = interpretar(u, s.telegramChatId);
+async function atender(u, s, { alPermiso, alResponder, alOrden }) {
+  const r = interpretar(u, s.telegramChatId, { tareas: Boolean(alOrden && tareasActivas(s)), desde: Number(s.telegramTareasDesde) || 0 });
   const contestar = (text) => r.callbackId && tg(s.telegramToken, 'answerCallbackQuery', { callback_query_id: r.callbackId, text }).catch(() => {});
   if (r.accion === 'permiso') {
     const hecho = alPermiso(r.id, r.ok);
@@ -119,5 +136,9 @@ async function atender(u, s, { alPermiso, alResponder }) {
     const id = porMensaje.get(r.messageId);
     const hecho = id && alResponder(id, r.texto);
     if (!hecho) await sendTelegram('Esa pregunta ya no está pendiente. Si la tarea sigue, contesta en Studio.').catch(() => {});
+  } else if (r.accion === 'orden') {
+    let texto;
+    try { texto = await alOrden(r.comando, r.resto); } catch (e) { texto = `No pude: ${e.message}`; }
+    if (texto) await sendTelegram(corto(texto, 3500)).catch(() => {});
   } else contestar('');
 }

@@ -90,3 +90,20 @@ test('Telegram: solo vale tu chat privado y botones con id de permiso', () => {
   assert.equal(bot.aprobarActivo({ telegramToken: 't', telegramChatId: '-100123' }), false, 'grupo: sin botones');
   assert.equal(bot.aprobarActivo({ telegramToken: 't', telegramChatId: '555', telegramAprobar: false }), false);
 });
+
+test('Telegram: órdenes solo con la opción activa, de tu chat y recientes', () => {
+  const ahora = Date.UTC(2026, 11, 15, 12, 0);
+  const msg = (text, extra = {}) => ({ message: { message_id: 7, date: Math.floor(ahora / 1000) - 10, text,
+    chat: { id: 555, type: 'private' }, from: { id: 555 }, ...extra } });
+  const op = { tareas: true, desde: ahora - 3600_000, ahora };
+  assert.deepEqual(bot.interpretar(msg('/tarea revisa el log'), '555', op), { accion: 'orden', comando: 'tarea', resto: 'revisa el log' });
+  assert.deepEqual(bot.interpretar(msg('/estado@MiBot'), '555', op), { accion: 'orden', comando: 'estado', resto: '' });
+  assert.deepEqual(bot.interpretar(msg('hola'), '555', op), { accion: 'orden', comando: 'ayuda', resto: '' });
+  assert.equal(bot.interpretar(msg('/tarea x'), '555', { ...op, tareas: false }).accion, 'ignorar', 'apagado');
+  assert.equal(bot.interpretar(msg('/tarea x', { from: { id: 999 } }), '555', op).accion, 'ignorar', 'otra persona');
+  assert.equal(bot.interpretar(msg('/tarea x', { chat: { id: -100, type: 'group' } }), '555', op).accion, 'ignorar', 'grupo');
+  assert.equal(bot.interpretar(msg('/tarea x', { date: Math.floor((ahora - bot.VIEJO_MS - 1000) / 1000) }), '555', op).accion, 'ignorar', 'viejo');
+  assert.equal(bot.interpretar(msg('/tarea x'), '555', { ...op, desde: ahora }).accion, 'ignorar', 'de antes de activarlo');
+  // Responder a una pregunta sigue funcionando igual.
+  assert.equal(bot.interpretar(msg('sí', { reply_to_message: { message_id: 3 } }), '555', op).accion, 'respuesta');
+});

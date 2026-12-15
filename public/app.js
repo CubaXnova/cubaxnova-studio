@@ -310,13 +310,44 @@ $('#chatList').addEventListener('click', async (e) => {
   const li = e.target.closest('[data-open]');
   if (li) { await openChat(li.dataset.open); loadChats(); $('.bottomnav [data-view="chat"]').click(); }
 });
+// Buscar en todos los chats: resultados con el trozo donde sale; al pulsar se abre el chat en ese mensaje.
+let buscarTimer = null;
+$('#chatBuscar').addEventListener('input', () => {
+  clearTimeout(buscarTimer);
+  buscarTimer = setTimeout(buscarEnChats, 300);
+});
+async function buscarEnChats() {
+  const q = $('#chatBuscar').value.trim();
+  const ul = $('#chatResultados');
+  ul.classList.toggle('hidden', q.length < 2);
+  $('#chatList').classList.toggle('hidden', q.length >= 2);
+  if (q.length < 2) { ul.innerHTML = ''; return; }
+  try {
+    const { resultados } = await api(`/buscar?q=${encodeURIComponent(q)}`);
+    if ($('#chatBuscar').value.trim() !== q) return; // ya escribiste otra cosa
+    const re = new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+    const marcar = (t) => String(t).split(re).map((p, i) => (i % 2 ? `<mark>${esc(p)}</mark>` : esc(p))).join('');
+    ul.innerHTML = resultados.map((r) => `<li class="item chat-item" data-open="${esc(r.chatId)}" data-i="${r.hits[0]?.i ?? ''}">
+      <div class="name">${marcar(r.title)}</div>
+      ${r.hits.map((h) => `<div class="desc hit" data-i="${h.i}">${marcar(h.fragmento)}</div>`).join('')}
+      <div class="desc">${new Date(r.updated).toLocaleString()}</div></li>`).join('')
+      || '<p class="muted">No sale en ningún chat.</p>';
+  } catch (err) { ul.innerHTML = `<p class="bad tiny">${esc(err.message)}</p>`; }
+}
+$('#chatResultados').addEventListener('click', async (e) => {
+  const li = e.target.closest('[data-open]');
+  if (!li) return;
+  const i = e.target.closest('[data-i]')?.dataset.i;
+  await openChat(li.dataset.open, i === '' || i == null ? null : Number(i));
+  $('.bottomnav [data-view="chat"]').click();
+});
 $('#newChat').addEventListener('click', () => { newChat(); loadChats(); $('.bottomnav [data-view="chat"]').click(); });
 
 function newChat() {
   chatId = null; store.set('chatId', null); setBusy(false);
   $('#messages').innerHTML = `<div class="empty"><h2>¿En qué trabajamos hoy?</h2><p class="muted">El agente principal reparte el trabajo entre los subagentes activos. Tú das las indicaciones.</p></div>`;
 }
-async function openChat(id) {
+async function openChat(id, irA = null) {
   const c = await api(`/chats/${id}`).catch(() => null);
   if (!c || !c.messages) return newChat();
   chatId = c.id; store.set('chatId', chatId);
@@ -324,18 +355,27 @@ async function openChat(id) {
   if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'attach', chatId }));
   $('#messages').innerHTML = '';
   const name = (id2) => library.agents.find((a) => a.id === id2)?.name || id2;
-  for (const m of c.messages) {
-    if (m.role === 'user') addMsg('user', 'Tú', m.text, m.files || []);
-    else if (m.role === 'assistant') addMsg('', name(m.agent), m.text);
-    else if (m.role === 'subagent') addMsg('sub', name(m.agent), m.text);
-    else if (m.role === 'delegation') addDelegation(name(m.agent), m.text);
-    else if (m.role === 'error') addMsg('err', 'Error', m.text);
-    else if (m.role === 'snapshot') addSnapshot(m);
-    else if (m.role === 'pregunta') addMsg('sub', `❓ ${name(m.agent)} pregunta`, m.text);
-    else if (m.role === 'respuesta') addMsg('respuesta', 'Tu respuesta', m.text);
-  }
+  c.messages.forEach((m, idx) => {
+    const antes = box.lastElementChild;
+    pintarGuardado(m, name);
+    if (box.lastElementChild !== antes) box.lastElementChild.dataset.idx = idx;
+  });
+  // Viene de la búsqueda: se baja hasta ese mensaje y se resalta un momento.
+  const dest = irA == null ? null : box.querySelector(`[data-idx="${irA}"]`);
+  if (dest) { dest.classList.add('resaltado'); dest.scrollIntoView({ block: 'center' }); setTimeout(() => dest.classList.remove('resaltado'), 2500); }
   // Una pregunta de este chat que aún espera: se vuelve a pintar con su caja para contestar.
   for (const q of preguntasPendientes.values()) if (q.chatId === chatId) addPregunta(q, true);
+}
+/** Pinta un mensaje guardado de un chat. */
+function pintarGuardado(m, name) {
+  if (m.role === 'user') addMsg('user', 'Tú', m.text, m.files || []);
+  else if (m.role === 'assistant') addMsg('', name(m.agent), m.text);
+  else if (m.role === 'subagent') addMsg('sub', name(m.agent), m.text);
+  else if (m.role === 'delegation') addDelegation(name(m.agent), m.text);
+  else if (m.role === 'error') addMsg('err', 'Error', m.text);
+  else if (m.role === 'snapshot') addSnapshot(m);
+  else if (m.role === 'pregunta') addMsg('sub', `❓ ${name(m.agent)} pregunta`, m.text);
+  else if (m.role === 'respuesta') addMsg('respuesta', 'Tu respuesta', m.text);
 }
 
 /* ---------------- Chat en vivo ---------------- */
@@ -718,7 +758,7 @@ function renderPanel(p) {
       ${(a.agentes || []).map(agenteHTML).join('') || '<p class="muted tiny">Preparando…</p>'}`
     : '<p class="muted">Ningún agente está trabajando.</p>';
   const cola = p.cola || [];
-  $('#liveQueue').innerHTML = cola.length ? `<div class="muted tiny">En cola: ${cola.map((c, i) => `${i + 1}. ${c.rutina ? `⏰ ${esc(c.rutina)}` : esc(c.text.slice(0, 60))}`).join(' · ')}</div>` : '';
+  $('#liveQueue').innerHTML = cola.length ? `<div class="muted tiny">En cola: ${cola.map((c, i) => `${i + 1}. ${c.rutina ? `⏰ ${esc(c.rutina)}` : `${c.origen === 'telegram' ? '📱 ' : ''}${esc(c.text.slice(0, 60))}`}`).join(' · ')}</div>` : '';
   const rec = p.recientes || [];
   $('#liveRecent').innerHTML = rec.map((r) => `<li class="item" data-abrir="${esc(r.chatId || '')}">
     <div class="name">${ESTADO[r.estado]?.split(' ')[0] || ''} ${esc(r.title)}</div>
@@ -830,7 +870,9 @@ $('#memSave').addEventListener('click', async () => {
 
 /* ---------------- Rutinas: agentes que arrancan solos ---------------- */
 const DIA_CORTO = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
-const ORIGEN = { horario: 'por horario', webhook: 'por webhook', github: 'por GitHub', mano: 'a mano' };
+const ORIGEN = { horario: 'por horario', webhook: 'por webhook', github: 'por GitHub', mano: 'a mano', cadena: 'tras otra rutina' };
+const CUANDO = { ok: 'si terminó bien', fallo: 'si falló', siempre: 'siempre' };
+const tieneGancho = (r) => r.tipo === 'webhook' || r.tipo === 'github';
 // Los campos se leen con elements.namedItem: form.id es el id del formulario, no el campo.
 const campo = (n) => $('#rutForm').elements.namedItem(n);
 let rutinasData = { rutinas: [], pausadas: false, zona: 'America/Havana', maxTotal: 40 };
@@ -838,6 +880,7 @@ const ganchoUrl = (id) => `${location.origin}/gancho/${id}`;
 function cuandoTexto(r) {
   if (r.tipo === 'github') return 'Cuando falla el CI de GitHub';
   if (r.tipo === 'webhook') return 'Cuando la llama otro servicio';
+  if (r.tipo === 'cadena') return `Después de "${rutinasData.rutinas.find((x) => x.id === r.tras?.id)?.nombre || 'una rutina borrada'}", ${CUANDO[r.tras?.cuando] || ''}`;
   if (r.horario?.modo === 'cada') return `Cada ${r.horario.cadaHoras} h${r.proximaEn ? ` · próxima ${new Date(r.proximaEn).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}`;
   const d = r.horario?.dias || [];
   const dias = d.length === 7 ? 'todos los días' : d.join() === '1,2,3,4,5' ? 'de lunes a viernes' : d.map((x) => DIA_CORTO[x]).join(', ');
@@ -845,7 +888,7 @@ function cuandoTexto(r) {
 }
 function rutinaHTML(r) {
   const agente = library.agents.find((a) => a.id === r.agent)?.name || 'Agente principal';
-  const gancho = r.tipo !== 'horario'
+  const gancho = tieneGancho(r)
     ? `<div class="r-meta">Dirección: <code>${esc(ganchoUrl(r.id))}</code> <button class="btn ghost small" data-copiar="${esc(ganchoUrl(r.id))}">Copiar</button></div>` : '';
   return `<li class="item rutina ${r.activa ? '' : 'apagada'}" data-id="${esc(r.id)}">
     <div class="name">⏰ ${esc(r.nombre)} ${r.activa ? '' : '<span class="badge">apagada</span>'}</div>
@@ -856,7 +899,7 @@ function rutinaHTML(r) {
       <button class="btn small" data-r="ejecutar">▶ Ejecutar ahora</button>
       <button class="btn small" data-r="editar">Editar</button>
       <button class="btn small" data-r="activa">${r.activa ? 'Apagar' : 'Encender'}</button>
-      ${r.tipo !== 'horario' ? '<button class="btn small" data-r="clave">Nueva clave</button>' : ''}
+      ${tieneGancho(r) ? '<button class="btn small" data-r="clave">Nueva clave</button>' : ''}
       <button class="btn small" data-r="borrar">Borrar</button>
     </div>
     ${r.historial?.length ? `<details><summary>Últimas veces</summary><ul>${r.historial.map((h) => `<li>hace ${hace(h.at)} · ${ORIGEN[h.origen] || esc(h.origen)} · ${esc(h.resultado)}</li>`).join('')}</ul></details>` : ''}
@@ -873,6 +916,15 @@ async function cargarRutinas() {
     : 'Aún no tienes rutinas. Crea una abajo: por ejemplo, que el revisor mire los commits cada mañana.';
   $('#rutList').innerHTML = rutinas.map(rutinaHTML).join('');
   rellenarAgentesRutina();
+  rellenarTras();
+}
+/** Las rutinas que pueden ir antes en una cadena (todas menos la que editas). */
+function rellenarTras() {
+  const sel = campo('trasId');
+  const prev = sel.value;
+  const otras = rutinasData.rutinas.filter((x) => x.id !== campo('rid').value);
+  sel.innerHTML = otras.length ? otras.map((x) => `<option value="${esc(x.id)}">${esc(x.nombre)}</option>`).join('') : '<option value="">(primero crea otra rutina)</option>';
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
 }
 function rellenarAgentesRutina() {
   const sel = campo('agent');
@@ -893,6 +945,7 @@ campo('modo').addEventListener('change', verCamposRutina);
 function limpiarFormRutina() {
   const f = $('#rutForm');
   f.reset(); campo('rid').value = '';
+  rellenarTras();
   $('#rutSummary').textContent = '+ Nueva rutina';
   $('#rutCancel').classList.add('hidden');
   verCamposRutina();
@@ -904,6 +957,8 @@ function editarRutina(r) {
   campo('rid').value = r.id; campo('nombre').value = r.nombre; campo('tipo').value = r.tipo; campo('texto').value = r.texto;
   campo('agent').value = r.agent || ''; campo('provider').value = r.provider; campo('routeProfile').value = r.routeProfile;
   campo('maxDia').value = r.maxDia; campo('activa').checked = r.activa;
+  rellenarTras();
+  if (r.tras) { campo('trasId').value = r.tras.id; campo('cuando').value = r.tras.cuando; }
   if (r.horario?.modo === 'cada') { campo('modo').value = 'cada'; campo('cadaHoras').value = r.horario.cadaHoras; }
   else if (r.horario) { campo('modo').value = 'diario'; campo('hora').value = r.horario.hora; $$('[name="dia"]', f).forEach((c) => { c.checked = r.horario.dias.includes(Number(c.value)); }); }
   verCamposRutina();
@@ -946,6 +1001,7 @@ $('#rutForm').addEventListener('submit', async (e) => {
       ? (campo('modo').value === 'cada' ? { modo: 'cada', cadaHoras: Number(campo('cadaHoras').value) }
         : { modo: 'diario', hora: campo('hora').value, dias: $$('[name="dia"]:checked', f).map((c) => Number(c.value)) })
       : null,
+    tras: campo('tipo').value === 'cadena' ? { id: campo('trasId').value, cuando: campo('cuando').value } : null,
   };
   try {
     const r = await api('/rutinas', { method: 'POST', body });
@@ -1000,7 +1056,14 @@ async function loadSettings() {
   $('#tgMode').value = st.notifyOn;
   $('#askBefore').checked = st.askBefore !== false;
   $('#tgAprobar').checked = st.telegramAprobar !== false;
+  $('#tgTareas').checked = st.telegramTareas === true;
 }
+$('#tgTareas').addEventListener('change', async (e) => {
+  try {
+    await api('/settings', { method: 'POST', body: { telegramTareas: e.target.checked } });
+    tgMsg(e.target.checked ? 'Listo: escribe /tarea y lo que quieras a tu bot. /estado te dice cómo va.' : 'Ya no se aceptan tareas desde Telegram.', true);
+  } catch (err) { tgMsg(err.message, false); e.target.checked = !e.target.checked; }
+});
 $('#tgAprobar').addEventListener('change', async (e) => {
   try { await api('/settings', { method: 'POST', body: { telegramAprobar: e.target.checked } }); tgMsg(e.target.checked ? 'Podrás contestar desde Telegram.' : 'Los avisos llegan sin botones: contestas en Studio.', true); }
   catch (err) { tgMsg(err.message); e.target.checked = !e.target.checked; }

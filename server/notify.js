@@ -25,6 +25,7 @@ export function publicSettings() {
     pushDevices: (s.pushSubs || []).length,
     askBefore: s.askBefore !== false, // modo "pregúntame antes" (por defecto activo)
     telegramAprobar: s.telegramAprobar !== false, // responder permisos y preguntas desde Telegram (por defecto sí)
+    telegramTareas: s.telegramTareas === true, // mandar tareas desde Telegram con /tarea (por defecto no)
   };
 }
 
