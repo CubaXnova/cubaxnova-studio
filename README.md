@@ -22,6 +22,7 @@ Además:
 - **🔔 Avisos de la app en el móvil** (Web Push) cuando termina o falla un trabajo, aunque la app esté cerrada.
 - **Avisos por Telegram** al terminar o fallar cada tarea (se configura en *Chats → Avisos por Telegram*).
 - Las tareas **siguen en el servidor** aunque cierres la página o se corte la conexión.
+- **📡 Panel En vivo**: qué agente trabaja en qué tarea, su estado y su último paso, y la bandeja **Te necesitan** (ver abajo).
 
 En el ordenador ves los paneles a la vez; en el móvil cambias entre ellos con la barra de abajo.
 
@@ -40,12 +41,29 @@ Se apaga en **Chats → 🛑 Pregúntame antes**. Es un cinturón de seguridad c
 
 Cómo está hecho: `scripts/guardia/` tiene un "guardia" con el nombre de cada comando vigilado, que va delante en el PATH de la IA (no en tu terminal). Si el comando es peligroso, pregunta a Studio por `/interno/permiso` (solo desde el propio servidor y con un pase secreto en `data/guardia.pase`).
 
+## 📡 Panel En vivo y "Te necesitan"
+
+La pestaña **En vivo** (la primera del panel izquierdo, y en la barra de abajo del móvil) enseña:
+
+- **Te necesitan**: permisos pendientes, preguntas de los agentes y tareas que fallaron. Contestas ahí mismo. El número sale en la pestaña, en la barra del móvil y en el título de la página.
+- **Trabajando ahora**: la tarea en marcha y cada agente (el principal y los subagentes a los que delegó) con su estado: trabajando, espera a sus ayudantes, espera tu permiso, espera tu respuesta, terminado o falló. Debajo, su tarea y su último paso (el comando que ejecuta, el archivo que edita…).
+- **Últimas tareas**: las 15 últimas, con quién trabajó en cada una. Se guardan en `data/recientes.json`.
+
+### Los agentes pueden preguntarte
+
+Si un agente necesita una decisión tuya, escribe `@preguntar: <pregunta>`. La tarea se pausa, la pregunta te llega al chat, a **Te necesitan**, al móvil y a Telegram, y el agente sigue con tu respuesta en el mismo hilo. Si no contestas en 30 minutos, sigue con la opción más prudente y explica qué decidió. Como mucho 3 preguntas por agente y tarea. **Detener** cierra la pregunta y para la tarea.
+
+### Contestar desde Telegram
+
+Con Telegram configurado, los permisos llegan con botones **✅ Permitir / ❌ No**, y las preguntas se contestan **respondiendo al mensaje** del bot. Solo vale tu chat privado con el bot (si el chat guardado es un grupo, los avisos llegan sin botones). El bot solo escucha mientras hay algo esperándote. Se apaga en *Chats → Avisos por Telegram*.
+
 ## Cómo funcionan los subagentes
 
 1. El **agente principal** (por defecto *Orquestador*) recibe tu mensaje y la lista de subagentes activos.
 2. Si necesita ayuda escribe `@delegar <id>: <tarea>` (por ejemplo `@delegar revisor: revisa server/auth.js`).
 3. Studio ejecuta cada subagente con sus propias instrucciones, en la misma carpeta, y le devuelve los resultados al principal.
 4. El principal integra todo y te responde. Ves en vivo cada delegación, cada comando y cada archivo modificado.
+5. Cualquiera de ellos puede escribir `@preguntar: <pregunta>` cuando necesita que decidas algo.
 
 Agentes incluidos: **Orquestador** (principal), **Programador**, **Revisor**, **DevOps** y **Documentador**.
 

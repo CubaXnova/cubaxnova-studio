@@ -40,12 +40,22 @@
       <!-- Panel izquierdo: agentes, skills y chats -->
       <aside class="panel side" data-panel="library">
         <nav class="tabs">
-          <button class="tab active" data-tab="agents">Agentes</button>
+          <button class="tab active" data-tab="live">En vivo <span class="nav-badge hidden" data-need-count></span></button>
+          <button class="tab" data-tab="agents">Agentes</button>
           <button class="tab" data-tab="skills">Skills</button>
           <button class="tab" data-tab="chats">Chats</button>
           <button class="tab" data-tab="files">Archivos</button>
         </nav>
-        <section class="tabpane" id="tab-agents">
+        <!-- En vivo: qué te necesita, quién trabaja en qué y las últimas tareas -->
+        <section class="tabpane" id="tab-live">
+          <div id="needBox" class="need"></div>
+          <div class="t-title">Trabajando ahora</div>
+          <div id="liveNow" class="live-now"><p class="muted">Ningún agente está trabajando.</p></div>
+          <div id="liveQueue"></div>
+          <div class="t-title">Últimas tareas</div>
+          <ul id="liveRecent" class="items live-recent"></ul>
+        </section>
+        <section class="tabpane hidden" id="tab-agents">
           <div id="teams" class="teams"></div>
           <input id="agentSearch" class="search" type="search" placeholder="🔍 Buscar agente…">
           <ul id="agentList" class="items"></ul>
@@ -139,6 +149,8 @@
               <button id="tgSave" class="btn small" type="button">1. Guardar token</button>
               <button id="tgDetect" class="btn small" type="button">2. Detectar mi chat</button>
               <button id="tgTest" class="btn small" type="button">3. Enviar prueba</button>
+              <label class="check"><input type="checkbox" id="tgAprobar" checked> Contestar desde Telegram: botones Permitir / No y responder a las preguntas de los agentes</label>
+              <p class="muted tiny">Solo funciona en tu chat privado con el bot: nadie más puede aprobar.</p>
               <label class="muted tiny">Avisarme de
                 <select id="tgMode"><option value="all">todas las tareas</option><option value="errors">solo errores</option><option value="off">nada (desactivado)</option></select>
               </label>
@@ -208,6 +220,7 @@
     </main>
 
     <nav class="bottomnav">
+      <button data-view="live">En vivo <span class="nav-badge hidden" data-need-count></span></button>
       <button data-view="library">Agentes</button>
       <button data-view="chat" class="active">Chat</button>
       <button data-view="terminal">Terminal</button>
