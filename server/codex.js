@@ -236,12 +236,12 @@ export function deleteChat(id) { if (/^[a-f0-9-]{36}$/.test(id)) fs.rmSync(path.
  */
 export const PROVIDERS = { codex: 'Codex', claude: 'Claude' };
 
-export async function sendMessage({ chatId, text, agentId, emit, signal, files = [], provider = 'codex', routeProfile = 'native', preguntar = null }) {
+export async function sendMessage({ chatId, text, agentId, emit, signal, files = [], provider = 'codex', routeProfile = 'native', preguntar = null, title = null }) {
   if (!PROVIDERS[provider]) provider = 'codex';
   if (!['native', 'freellmapi'].includes(routeProfile)) routeProfile = 'native';
   const runAgent = provider === 'claude' ? runClaude : runCodex;
   let chat = chatId && loadChat(chatId);
-  if (!chat) chat = { id: crypto.randomUUID(), title: text.slice(0, 60), threadId: null, agentId: null, messages: [] };
+  if (!chat) chat = { id: crypto.randomUUID(), title: String(title || text).slice(0, 60), threadId: null, agentId: null, messages: [] };
   emit({ type: 'chat', chatId: chat.id, title: chat.title });
 
   const agents = listAgents().filter((a) => a.enabled);

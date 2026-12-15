@@ -152,6 +152,7 @@ $$('.tab').forEach((t) => t.addEventListener('click', () => {
   $$('.tabpane').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${t.dataset.tab}`));
   if (t.dataset.tab === 'chats') { loadChats(); loadSettings(); }
   if (t.dataset.tab === 'files') loadFiles(currentDir);
+  if (t.dataset.tab === 'rutinas') cargarRutinas();
 }));
 const openTab = (name) => $(`.tab[data-tab="${name}"]`).click();
 $$('.bottomnav button').forEach((b) => b.addEventListener('click', () => {
@@ -708,7 +709,7 @@ function renderPanel(p) {
       ${(a.agentes || []).map(agenteHTML).join('') || '<p class="muted tiny">Preparando…</p>'}`
     : '<p class="muted">Ningún agente está trabajando.</p>';
   const cola = p.cola || [];
-  $('#liveQueue').innerHTML = cola.length ? `<div class="muted tiny">En cola: ${cola.map((c, i) => `${i + 1}. ${esc(c.text.slice(0, 60))}`).join(' · ')}</div>` : '';
+  $('#liveQueue').innerHTML = cola.length ? `<div class="muted tiny">En cola: ${cola.map((c, i) => `${i + 1}. ${c.rutina ? `⏰ ${esc(c.rutina)}` : esc(c.text.slice(0, 60))}`).join(' · ')}</div>` : '';
   const rec = p.recientes || [];
   $('#liveRecent').innerHTML = rec.map((r) => `<li class="item" data-abrir="${esc(r.chatId || '')}">
     <div class="name">${ESTADO[r.estado]?.split(' ')[0] || ''} ${esc(r.title)}</div>
@@ -722,6 +723,167 @@ $('#queueBox').addEventListener('click', (e) => {
   const id = e.target.dataset.unqueue;
   if (id && ws?.readyState === 1) ws.send(JSON.stringify({ type: 'unqueue', id }));
 });
+
+/* ---------------- Rutinas: agentes que arrancan solos ---------------- */
+const DIA_CORTO = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+const ORIGEN = { horario: 'por horario', webhook: 'por webhook', github: 'por GitHub', mano: 'a mano' };
+// Los campos se leen con elements.namedItem: form.id es el id del formulario, no el campo.
+const campo = (n) => $('#rutForm').elements.namedItem(n);
+let rutinasData = { rutinas: [], pausadas: false, zona: 'America/Havana', maxTotal: 40 };
+const ganchoUrl = (id) => `${location.origin}/gancho/${id}`;
+function cuandoTexto(r) {
+  if (r.tipo === 'github') return 'Cuando falla el CI de GitHub';
+  if (r.tipo === 'webhook') return 'Cuando la llama otro servicio';
+  if (r.horario?.modo === 'cada') return `Cada ${r.horario.cadaHoras} h${r.proximaEn ? ` · próxima ${new Date(r.proximaEn).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}`;
+  const d = r.horario?.dias || [];
+  const dias = d.length === 7 ? 'todos los días' : d.join() === '1,2,3,4,5' ? 'de lunes a viernes' : d.map((x) => DIA_CORTO[x]).join(', ');
+  return `A las ${r.horario?.hora}, ${dias}`;
+}
+function rutinaHTML(r) {
+  const agente = library.agents.find((a) => a.id === r.agent)?.name || 'Agente principal';
+  const gancho = r.tipo !== 'horario'
+    ? `<div class="r-meta">Dirección: <code>${esc(ganchoUrl(r.id))}</code> <button class="btn ghost small" data-copiar="${esc(ganchoUrl(r.id))}">Copiar</button></div>` : '';
+  return `<li class="item rutina ${r.activa ? '' : 'apagada'}" data-id="${esc(r.id)}">
+    <div class="name">⏰ ${esc(r.nombre)} ${r.activa ? '' : '<span class="badge">apagada</span>'}</div>
+    <div class="r-meta">${esc(cuandoTexto(r))} · ${esc(agente)} · ${r.provider === 'claude' ? 'Claude' : 'Codex'}</div>
+    <div class="r-meta">Hoy ${r.hoy}/${r.maxDia}${r.ultima ? ` · última hace ${hace(r.ultima.at)} (${ORIGEN[r.ultima.origen] || esc(r.ultima.origen)})` : ' · aún no ha corrido'}</div>
+    ${gancho}
+    <div class="row">
+      <button class="btn small" data-r="ejecutar">▶ Ejecutar ahora</button>
+      <button class="btn small" data-r="editar">Editar</button>
+      <button class="btn small" data-r="activa">${r.activa ? 'Apagar' : 'Encender'}</button>
+      ${r.tipo !== 'horario' ? '<button class="btn small" data-r="clave">Nueva clave</button>' : ''}
+      <button class="btn small" data-r="borrar">Borrar</button>
+    </div>
+    ${r.historial?.length ? `<details><summary>Últimas veces</summary><ul>${r.historial.map((h) => `<li>hace ${hace(h.at)} · ${ORIGEN[h.origen] || esc(h.origen)} · ${esc(h.resultado)}</li>`).join('')}</ul></details>` : ''}
+  </li>`;
+}
+async function cargarRutinas() {
+  try { rutinasData = await api('/rutinas'); } catch (err) { $('#rutResumen').textContent = err.message; return; }
+  const { rutinas, pausadas, zona, maxTotal } = rutinasData;
+  $('#rutPausa').checked = pausadas;
+  if (document.activeElement !== $('#rutZona')) $('#rutZona').value = zona;
+  const hoy = rutinas.reduce((n, r) => n + r.hoy, 0);
+  $('#rutResumen').textContent = rutinas.length
+    ? `${rutinas.filter((r) => r.activa).length} activas de ${rutinas.length} · hoy han arrancado ${hoy} de ${maxTotal} como máximo${pausadas ? ' · EN PAUSA' : ''}`
+    : 'Aún no tienes rutinas. Crea una abajo: por ejemplo, que el revisor mire los commits cada mañana.';
+  $('#rutList').innerHTML = rutinas.map(rutinaHTML).join('');
+  rellenarAgentesRutina();
+}
+function rellenarAgentesRutina() {
+  const sel = campo('agent');
+  const prev = sel.value;
+  const activos = library.agents.filter((a) => a.enabled);
+  sel.innerHTML = '<option value="">Agente principal</option>' + activos.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('');
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+}
+function rutMsg(text, ok) { const el = $('#rutMsg'); el.textContent = text; el.className = `tiny ${ok ? 'ok' : 'bad'}`; }
+function verCamposRutina() {
+  const f = $('#rutForm');
+  const tipo = campo('tipo').value; const modo = campo('modo').value;
+  $$('[data-solo]', f).forEach((el) => el.classList.toggle('hidden', el.dataset.solo !== tipo));
+  $$('[data-modo]', f).forEach((el) => el.classList.toggle('hidden', el.dataset.modo !== modo));
+}
+campo('tipo').addEventListener('change', verCamposRutina);
+campo('modo').addEventListener('change', verCamposRutina);
+function limpiarFormRutina() {
+  const f = $('#rutForm');
+  f.reset(); campo('rid').value = '';
+  $('#rutSummary').textContent = '+ Nueva rutina';
+  $('#rutCancel').classList.add('hidden');
+  verCamposRutina();
+}
+$('#rutCancel').addEventListener('click', () => { limpiarFormRutina(); $('#rutBox').open = false; });
+function editarRutina(r) {
+  const f = $('#rutForm');
+  limpiarFormRutina();
+  campo('rid').value = r.id; campo('nombre').value = r.nombre; campo('tipo').value = r.tipo; campo('texto').value = r.texto;
+  campo('agent').value = r.agent || ''; campo('provider').value = r.provider; campo('routeProfile').value = r.routeProfile;
+  campo('maxDia').value = r.maxDia; campo('activa').checked = r.activa;
+  if (r.horario?.modo === 'cada') { campo('modo').value = 'cada'; campo('cadaHoras').value = r.horario.cadaHoras; }
+  else if (r.horario) { campo('modo').value = 'diario'; campo('hora').value = r.horario.hora; $$('[name="dia"]', f).forEach((c) => { c.checked = r.horario.dias.includes(Number(c.value)); }); }
+  verCamposRutina();
+  $('#rutSummary').textContent = `Editar: ${r.nombre}`;
+  $('#rutCancel').classList.remove('hidden');
+  $('#rutBox').open = true;
+  $('#rutBox').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+/** La clave se enseña una sola vez, con los pasos para ponerla en GitHub o en el otro servicio. */
+function mostrarClave(r, clave) {
+  const url = ganchoUrl(r.id);
+  const pasos = r.tipo === 'github'
+    ? `<ol><li>En GitHub abre tu repositorio → <b>Settings → Webhooks → Add webhook</b>.</li>
+        <li><b>Payload URL</b>: la dirección de abajo. <b>Content type</b>: application/json.</li>
+        <li><b>Secret</b>: la clave de abajo.</li>
+        <li>En eventos elige <b>Let me select individual events</b> y marca solo <b>Workflow runs</b>.</li></ol>`
+    : `<div>Llama con <code>POST</code> a la dirección y la cabecera <code>Authorization: Bearer &lt;clave&gt;</code>. Lo que mandes en el cuerpo le llega al agente como datos.</div>`;
+  const box = $('#rutClave');
+  box.innerHTML = `<b>🔑 Clave de "${esc(r.nombre)}"</b><div class="muted tiny">Cópiala ahora: no se vuelve a enseñar. Si la pierdes, pide una nueva.</div>
+    ${pasos}
+    <div>Dirección: <code>${esc(url)}</code> <button class="btn ghost small" data-copiar="${esc(url)}">Copiar</button></div>
+    <div>Clave: <code>${esc(clave)}</code> <button class="btn ghost small" data-copiar="${esc(clave)}">Copiar</button></div>
+    <div class="muted tiny">GitHub tiene que poder llegar a tu Studio por HTTPS (la misma dirección con la que entras desde fuera).</div>
+    <button class="btn small" data-cerrar>Ya la guardé</button>`;
+  box.classList.remove('hidden');
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+$('#rutClave').addEventListener('click', async (e) => {
+  if (e.target.dataset.cerrar !== undefined) { $('#rutClave').classList.add('hidden'); $('#rutClave').innerHTML = ''; }
+  if (e.target.dataset.copiar) avisoBoton(e.target, (await copiarTexto(e.target.dataset.copiar)) ? 'Copiado' : 'No pude copiar');
+});
+$('#rutForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const body = {
+    id: campo('rid').value || undefined, nombre: campo('nombre').value, tipo: campo('tipo').value, texto: campo('texto').value,
+    agent: campo('agent').value || null, provider: campo('provider').value, routeProfile: campo('routeProfile').value,
+    maxDia: Number(campo('maxDia').value), activa: campo('activa').checked,
+    horario: campo('tipo').value === 'horario'
+      ? (campo('modo').value === 'cada' ? { modo: 'cada', cadaHoras: Number(campo('cadaHoras').value) }
+        : { modo: 'diario', hora: campo('hora').value, dias: $$('[name="dia"]:checked', f).map((c) => Number(c.value)) })
+      : null,
+  };
+  try {
+    const r = await api('/rutinas', { method: 'POST', body });
+    limpiarFormRutina();
+    $('#rutBox').open = false;
+    rutMsg('', true);
+    await cargarRutinas();
+    if (r.clave) mostrarClave(r.rutina, r.clave);
+  } catch (err) { rutMsg(err.message, false); }
+});
+$('#rutList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  if (btn.dataset.copiar) return avisoBoton(btn, (await copiarTexto(btn.dataset.copiar)) ? 'Copiado' : 'No pude copiar');
+  const r = rutinasData.rutinas.find((x) => x.id === btn.closest('[data-id]')?.dataset.id);
+  if (!r) return;
+  try {
+    if (btn.dataset.r === 'editar') return editarRutina(r);
+    if (btn.dataset.r === 'ejecutar') { await api(`/rutinas/${r.id}/ejecutar`, { method: 'POST' }); avisoBoton(btn, 'En cola ✓'); }
+    if (btn.dataset.r === 'activa') await api('/rutinas', { method: 'POST', body: { ...r, activa: !r.activa } });
+    if (btn.dataset.r === 'clave') {
+      if (!confirm('La clave anterior dejará de funcionar. Tendrás que poner la nueva en GitHub o en el otro servicio. ¿Seguir?')) return;
+      mostrarClave(r, (await api(`/rutinas/${r.id}/clave`, { method: 'POST' })).clave);
+    }
+    if (btn.dataset.r === 'borrar') {
+      if (!confirm(`¿Borrar la rutina "${r.nombre}"?`)) return;
+      await api(`/rutinas/${r.id}`, { method: 'DELETE' });
+    }
+    await cargarRutinas();
+  } catch (err) { alert(err.message); }
+});
+$('#rutPausa').addEventListener('change', async (e) => {
+  try { await api('/rutinas/ajustes', { method: 'POST', body: { pausadas: e.target.checked } }); } catch (err) { alert(err.message); }
+  cargarRutinas();
+});
+$('#rutZona').addEventListener('change', async (e) => {
+  try { await api('/rutinas/ajustes', { method: 'POST', body: { zona: e.target.value.trim() } }); } catch (err) { alert(err.message); }
+  cargarRutinas();
+});
+verCamposRutina();
+// Mientras miras la pestaña, se refresca sola (contadores y "última vez").
+setInterval(() => { if (!$('#tab-rutinas').classList.contains('hidden') && !document.hidden && !$('#rutBox').open) cargarRutinas(); }, 30_000);
 
 /* ---------------- Avisos por Telegram ---------------- */
 function tgMsg(text, ok) { const el = $('#tgMsg'); el.textContent = text; el.className = `tiny ${ok ? 'ok' : 'bad'}`; }

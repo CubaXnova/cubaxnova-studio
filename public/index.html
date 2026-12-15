@@ -41,6 +41,7 @@
       <aside class="panel side" data-panel="library">
         <nav class="tabs">
           <button class="tab active" data-tab="live">En vivo <span class="nav-badge hidden" data-need-count></span></button>
+          <button class="tab" data-tab="rutinas">Rutinas</button>
           <button class="tab" data-tab="agents">Agentes</button>
           <button class="tab" data-tab="skills">Skills</button>
           <button class="tab" data-tab="chats">Chats</button>
@@ -54,6 +55,61 @@
           <div id="liveQueue"></div>
           <div class="t-title">Últimas tareas</div>
           <ul id="liveRecent" class="items live-recent"></ul>
+        </section>
+        <!-- Rutinas: tareas que arrancan solas por horario, por webhook o cuando falla el CI de GitHub -->
+        <section class="tabpane hidden" id="tab-rutinas">
+          <div class="rut-head stack">
+            <label class="check"><input type="checkbox" id="rutPausa"> ⏸ Pausar todas las rutinas</label>
+            <label class="muted tiny rut-zona">Zona horaria <input id="rutZona" placeholder="America/Havana" autocomplete="off"></label>
+            <p id="rutResumen" class="muted tiny"></p>
+          </div>
+          <div id="rutClave" class="rut-clave hidden"></div>
+          <ul id="rutList" class="items"></ul>
+          <details class="form-box" id="rutBox">
+            <summary id="rutSummary">+ Nueva rutina</summary>
+            <form id="rutForm" class="stack">
+              <input type="hidden" name="rid">
+              <input name="nombre" placeholder="Nombre (p. ej. Revisión de la mañana)" maxlength="60" required>
+              <label class="muted tiny">Cuándo arranca
+                <select name="tipo">
+                  <option value="horario">Por horario</option>
+                  <option value="github">Cuando falle el CI de GitHub</option>
+                  <option value="webhook">Cuando la llame otro servicio (webhook)</option>
+                </select>
+              </label>
+              <div class="stack" data-solo="horario">
+                <select name="modo">
+                  <option value="diario">Cada día a una hora</option>
+                  <option value="cada">Cada cierto número de horas</option>
+                </select>
+                <div class="stack" data-modo="diario">
+                  <input name="hora" type="time" value="08:00">
+                  <div class="rut-dias">
+                    <label><input type="checkbox" name="dia" value="1" checked>L</label>
+                    <label><input type="checkbox" name="dia" value="2" checked>M</label>
+                    <label><input type="checkbox" name="dia" value="3" checked>X</label>
+                    <label><input type="checkbox" name="dia" value="4" checked>J</label>
+                    <label><input type="checkbox" name="dia" value="5" checked>V</label>
+                    <label><input type="checkbox" name="dia" value="6" checked>S</label>
+                    <label><input type="checkbox" name="dia" value="0" checked>D</label>
+                  </div>
+                </div>
+                <label class="muted tiny hidden" data-modo="cada">Cada <input name="cadaHoras" type="number" min="1" max="24" value="6"> horas</label>
+              </div>
+              <label class="muted tiny">Agente <select name="agent"></select></label>
+              <div class="row-2">
+                <select name="provider"><option value="codex">🧠 Codex</option><option value="claude">🧠 Claude</option></select>
+                <select name="routeProfile"><option value="native">Nativo</option><option value="freellmapi">FreeLLMAPI</option></select>
+              </div>
+              <textarea name="texto" rows="4" maxlength="4000" placeholder="Instrucción (p. ej. Revisa los commits de ayer y dime si ves algo raro)" required></textarea>
+              <label class="muted tiny">Máximo de veces al día <input name="maxDia" type="number" min="1" max="48" value="6"></label>
+              <label class="check"><input type="checkbox" name="activa" checked> Activa</label>
+              <button class="btn primary small">Guardar rutina</button>
+              <button id="rutCancel" class="btn ghost small hidden" type="button">Cancelar edición</button>
+              <p class="muted tiny">Las rutinas siempre piden permiso antes de comandos peligrosos, aunque "Pregúntame antes" esté apagado. No se repiten si la anterior sigue en cola, y la hora es la de tu zona.</p>
+              <p id="rutMsg" class="tiny"></p>
+            </form>
+          </details>
         </section>
         <section class="tabpane hidden" id="tab-agents">
           <div id="teams" class="teams"></div>

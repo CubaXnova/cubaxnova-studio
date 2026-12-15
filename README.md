@@ -23,6 +23,7 @@ Además:
 - **Avisos por Telegram** al terminar o fallar cada tarea (se configura en *Chats → Avisos por Telegram*).
 - Las tareas **siguen en el servidor** aunque cierres la página o se corte la conexión.
 - **📡 Panel En vivo**: qué agente trabaja en qué tarea, su estado y su último paso, y la bandeja **Te necesitan** (ver abajo).
+- **⏰ Rutinas**: agentes que arrancan solos por horario, cuando otro servicio los llama (webhook) o cuando falla el CI de GitHub (ver abajo).
 
 En el ordenador ves los paneles a la vez; en el móvil cambias entre ellos con la barra de abajo.
 
@@ -56,6 +57,23 @@ Si un agente necesita una decisión tuya, escribe `@preguntar: <pregunta>`. La t
 ### Contestar desde Telegram
 
 Con Telegram configurado, los permisos llegan con botones **✅ Permitir / ❌ No**, y las preguntas se contestan **respondiendo al mensaje** del bot. Solo vale tu chat privado con el bot (si el chat guardado es un grupo, los avisos llegan sin botones). El bot solo escucha mientras hay algo esperándote. Se apaga en *Chats → Avisos por Telegram*.
+
+## ⏰ Rutinas: agentes que arrancan solos
+
+En la pestaña **Rutinas** cada rutina une **cuándo arranca**, **un agente** y **una instrucción**. Al arrancar, la tarea entra en la cola de siempre: la ves en **En vivo**, te avisa al terminar y sale en el chat con el nombre `⏰ <rutina>`.
+
+- **Por horario**: cada día a una hora (eliges los días) o cada cierto número de horas. La hora es la de tu zona (por defecto `America/Havana`, se cambia arriba en la pestaña). Si Studio estaba apagado a esa hora, aún arranca si vuelve dentro de la hora siguiente.
+- **Cuando falla el CI de GitHub**: al crearla te da una dirección (`https://tu-studio/gancho/<id>`) y una clave. En GitHub: *Settings → Webhooks → Add webhook*, pega la dirección, `application/json`, la clave como *Secret* y marca solo **Workflow runs**. Solo arranca si el flujo falla o se pasa de tiempo, una vez por commit. Al agente le llegan el repositorio, la rama, el commit, el flujo y el enlace (nada de textos libres del commit).
+- **Webhook**: cualquier servicio llama con `POST` a la dirección y la cabecera `Authorization: Bearer <clave>` (o la firma de GitHub). El cuerpo le llega al agente como datos, nunca como órdenes.
+- **▶ Ejecutar ahora** la lanza a mano para probarla.
+
+Límites para que no se desboquen:
+- máximo de veces al día por rutina (6 por defecto) y **40 en total**;
+- no se repite si la anterior sigue en cola o en marcha;
+- **⏸ Pausar todas** las para de golpe;
+- **"Pregúntame antes" va siempre activo** en las rutinas, aunque lo tengas apagado en el chat.
+
+La clave se enseña una sola vez; si la pierdes, pide una nueva. GitHub tiene que poder llegar a tu Studio por HTTPS: si solo entras por túnel SSH, usa rutinas por horario. Se guardan en `data/rutinas.json`.
 
 ## Cómo funcionan los subagentes
 
@@ -146,6 +164,7 @@ En el VPS se usa `CODEX_SANDBOX=danger-full-access` porque la caja propia de Cod
 - El login de Codex, los chats y tus agentes/skills viven en `data/` (fuera de git).
 - **Ojo: el aislamiento impide escribir, no leer.** Por permisos normales de Linux, el usuario `studio` puede leer carpetas como `/opt` o `/var/www`. Para que la IA no lea tus otros proyectos (y sus `.env`), ocúltalos con `deploy/aislamiento-ejemplo.conf` (explicado dentro del archivo).
 - La IA no recibe la contraseña de la web en sus variables de entorno.
+- `/gancho/<id>` (rutinas por webhook) es la única ruta pública sin sesión: exige la firma o la clave de esa rutina, bloquea una IP tras 20 intentos fallidos en 10 minutos y solo mete la tarea en la cola, con sus límites y con "pregúntame antes" activo.
 - La página tiene Content-Security-Policy: las imágenes de otras webs que escriba la IA no se cargan solas (salen como enlace), para que no puedan usarse para sacar datos.
 
 ## Estructura
