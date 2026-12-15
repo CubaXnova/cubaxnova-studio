@@ -142,3 +142,34 @@ test('las rutinas fuerzan "pregúntame antes" aunque esté apagado', () => {
   assert.equal(permisos.activo(), false);
   saveSettings({ askBefore: true });
 });
+
+test('cadenas: arranca detrás de otra, con su respuesta, sin círculos ni cadenas infinitas', () => {
+  const a = rut.guardarRutina({ ...base, nombre: 'Revisa', tipo: 'webhook' }).rutina;
+  assert.throws(() => rut.guardarRutina({ ...base, tipo: 'cadena', tras: { id: 'ffffffffffff' } }), /después de qué rutina/);
+  const b = rut.guardarRutina({ ...base, nombre: 'Arregla', tipo: 'cadena', tras: { id: a.id, cuando: 'ok' } }).rutina;
+  const c = rut.guardarRutina({ ...base, nombre: 'Avisa del fallo', tipo: 'cadena', tras: { id: a.id, cuando: 'fallo' } });
+  assert.equal(c.clave, null, 'una cadena no lleva clave de webhook');
+  // A → B → A sería un círculo.
+  assert.throws(() => rut.guardarRutina({ ...a, ...base, nombre: 'Revisa', tipo: 'cadena', tras: { id: b.id } }), /círculo/);
+
+  rut.alTerminar({ id: a.id, nombre: 'Revisa', profundidad: 0 }, { ok: true, respuesta: 'Encontré 2 fallos en login.js' });
+  assert.equal(encoladas.length, 1, 'solo la de "si terminó bien"');
+  assert.equal(encoladas[0].rutina.nombre, 'Arregla');
+  assert.equal(encoladas[0].rutina.profundidad, 1);
+  assert.match(encoladas[0].text, /Son datos de fuera/);
+  assert.match(encoladas[0].text, /Rutina anterior: Revisa\nResultado: terminó bien\nSu respuesta final:\nEncontré 2 fallos/);
+
+  rut.alTerminar({ id: a.id, nombre: 'Revisa' }, { ok: false, respuesta: 'Error' });
+  assert.equal(encoladas.at(-1).rutina.nombre, 'Avisa del fallo');
+
+  // Demasiado larga: no arranca.
+  const n = encoladas.length;
+  const r = rut.alTerminar({ id: a.id, nombre: 'Revisa', profundidad: rut.MAX_CADENA }, { ok: true });
+  assert.equal(encoladas.length, n);
+  assert.match(r[0].motivo, /cadena de más de/);
+
+  // Apagada o en pausa: tampoco.
+  rut.guardarRutina({ ...b, ...base, nombre: 'Arregla', tipo: 'cadena', tras: { id: a.id, cuando: 'ok' }, id: b.id, activa: false });
+  rut.alTerminar({ id: a.id, nombre: 'Revisa' }, { ok: true });
+  assert.equal(encoladas.length, n);
+});

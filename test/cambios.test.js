@@ -107,3 +107,25 @@ test('comandos rápidos', () => {
   const enDisco = JSON.parse(fs.readFileSync(path.join(TMP, 'data', 'plantillas.json'), 'utf8'));
   assert.ok(!enDisco.some((p) => p.id === 'subir'));
 });
+
+test('buscar en los chats: sin tildes ni mayúsculas, con el trozo y el mensaje', async () => {
+  const { buscarChats, plano } = await import('../server/buscar.js');
+  assert.equal(plano('Canción ÑANDÚ'), 'cancion nandu');
+  assert.equal(plano('Canción').length, 'Canción'.length);
+  const dir = path.join(TMP, 'data', 'chats');
+  fs.mkdirSync(dir, { recursive: true });
+  const id1 = '11111111-1111-1111-1111-111111111111';
+  const id2 = '22222222-2222-2222-2222-222222222222';
+  fs.writeFileSync(path.join(dir, `${id1}.json`), JSON.stringify({ id: id1, title: 'Arreglar el login', updated: 1,
+    messages: [{ role: 'user', text: 'Mira la canción del menú' }, { role: 'snapshot', hash: 'x' }, { role: 'assistant', text: 'La CANCION ya suena en el menú' }] }));
+  fs.writeFileSync(path.join(dir, `${id2}.json`), JSON.stringify({ id: id2, title: 'Otro', updated: 2, messages: [{ role: 'user', text: 'nada que ver' }] }));
+  fs.writeFileSync(path.join(dir, 'roto.json'), '{no es json');
+  const r = buscarChats('cancion');
+  assert.equal(r.length, 1);
+  assert.equal(r[0].chatId, id1);
+  assert.deepEqual(r[0].hits.map((h) => h.i), [0, 2]);
+  assert.match(r[0].hits[0].fragmento, /canción del menú/);
+  assert.equal(buscarChats('LOGIN')[0].hits.length, 0, 'sale por el título');
+  assert.deepEqual(buscarChats('no existe esto'), []);
+  assert.throws(() => buscarChats('a'), /2 letras/);
+});

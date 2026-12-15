@@ -75,8 +75,18 @@
                   <option value="horario">Por horario</option>
                   <option value="github">Cuando falle el CI de GitHub</option>
                   <option value="webhook">Cuando la llame otro servicio (webhook)</option>
+                  <option value="cadena">Cuando termine otra rutina</option>
                 </select>
               </label>
+              <div class="stack hidden" data-solo="cadena">
+                <label class="muted tiny">Después de <select name="trasId"></select></label>
+                <select name="cuando">
+                  <option value="ok">si terminó bien</option>
+                  <option value="fallo">si falló</option>
+                  <option value="siempre">siempre</option>
+                </select>
+                <p class="muted tiny">Recibe la respuesta final de la anterior para seguir con ella (por ejemplo: una revisa, la otra arregla).</p>
+              </div>
               <div class="stack" data-solo="horario">
                 <select name="modo">
                   <option value="diario">Cada día a una hora</option>
@@ -173,6 +183,8 @@
         </section>
         <section class="tabpane hidden" id="tab-chats">
           <button id="newChat" class="btn primary small full">+ Chat nuevo</button>
+          <input id="chatBuscar" type="search" placeholder="🔍 Buscar en todos los chats" maxlength="100" autocomplete="off">
+          <ul id="chatResultados" class="items hidden"></ul>
           <ul id="chatList" class="items"></ul>
           <details class="form-box" id="phoneBox">
             <summary>📱 Avisos y voz en este móvil <span id="pushState" class="badge">apagados</span></summary>
@@ -233,6 +245,8 @@
               <button id="tgTest" class="btn small" type="button">3. Enviar prueba</button>
               <label class="check"><input type="checkbox" id="tgAprobar" checked> Contestar desde Telegram: botones Permitir / No y responder a las preguntas de los agentes</label>
               <p class="muted tiny">Solo funciona en tu chat privado con el bot: nadie más puede aprobar.</p>
+              <label class="check"><input type="checkbox" id="tgTareas"> 📱 Mandar tareas desde Telegram: <b>/tarea</b> lo que quieras, <b>/estado</b> y tus comandos rápidos</label>
+              <p class="muted tiny">Van a la cola con "pregúntame antes" activo, como las rutinas. Quien tenga tu Telegram podría mandar tareas: actívalo solo si tu cuenta tiene verificación en dos pasos.</p>
               <label class="muted tiny">Avisarme de
                 <select id="tgMode"><option value="all">todas las tareas</option><option value="errors">solo errores</option><option value="off">nada (desactivado)</option></select>
               </label>

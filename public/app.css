@@ -315,3 +315,9 @@ pre.diff .d-meta { color: var(--muted); display: block; }
 .cmd-suggest li { padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
 .cmd-suggest li.sel, .cmd-suggest li:hover { background: var(--bg3); }
 .cmd-suggest li b { color: var(--accent2); }
+
+/* Buscar en los chats */
+#chatBuscar { width: 100%; margin: 8px 0 4px; }
+#chatResultados .hit { font-size: 12px; margin-top: 2px; }
+#chatResultados mark, .msg mark { background: rgba(255, 200, 0, .35); color: inherit; border-radius: 3px; padding: 0 1px; }
+#messages .resaltado { outline: 2px solid var(--accent2); outline-offset: 2px; border-radius: var(--radius); transition: outline-color .4s; }

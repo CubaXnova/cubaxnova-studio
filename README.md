@@ -23,7 +23,8 @@ Además:
 - **Avisos por Telegram** al terminar o fallar cada tarea (se configura en *Chats → Avisos por Telegram*).
 - Las tareas **siguen en el servidor** aunque cierres la página o se corte la conexión.
 - **📡 Panel En vivo**: qué agente trabaja en qué tarea, su estado y su último paso, y la bandeja **Te necesitan** (ver abajo).
-- **⏰ Rutinas**: agentes que arrancan solos por horario, cuando otro servicio los llama (webhook) o cuando falla el CI de GitHub (ver abajo).
+- **⏰ Rutinas**: agentes que arrancan solos por horario, cuando otro servicio los llama (webhook), cuando falla el CI de GitHub o detrás de otra rutina (ver abajo).
+- **📱 Tareas desde Telegram** (`/tarea`, `/estado`) y **🔍 buscar en todos los chats**.
 - **⚡ Comandos rápidos** (`/revisar`, `/pruebas`…) y **🧠 Memoria del proyecto**: notas que todos los agentes leen al empezar (ver abajo).
 
 En el ordenador ves los paneles a la vez; en el móvil cambias entre ellos con la barra de abajo.
@@ -65,6 +66,7 @@ En la pestaña **Rutinas** cada rutina une **cuándo arranca**, **un agente** y 
 
 - **Por horario**: cada día a una hora (eliges los días) o cada cierto número de horas. La hora es la de tu zona (por defecto `America/Havana`, se cambia arriba en la pestaña). Si Studio estaba apagado a esa hora, aún arranca si vuelve dentro de la hora siguiente.
 - **Cuando falla el CI de GitHub**: al crearla te da una dirección (`https://tu-studio/gancho/<id>`) y una clave. En GitHub: *Settings → Webhooks → Add webhook*, pega la dirección, `application/json`, la clave como *Secret* y marca solo **Workflow runs**. Solo arranca si el flujo falla o se pasa de tiempo, una vez por commit. Al agente le llegan el repositorio, la rama, el commit, el flujo y el enlace (nada de textos libres del commit).
+- **Cuando termine otra rutina** (cadena): eliges cuál y si arranca cuando salió bien, cuando falló o siempre. Recibe la respuesta final de la anterior, así una revisa y la siguiente arregla. Como mucho 5 seguidas, y no deja montar círculos.
 - **Webhook**: cualquier servicio llama con `POST` a la dirección y la cabecera `Authorization: Bearer <clave>` (o la firma de GitHub). El cuerpo le llega al agente como datos, nunca como órdenes.
 - **▶ Ejecutar ahora** la lanza a mano para probarla.
 
@@ -75,6 +77,19 @@ Límites para que no se desboquen:
 - **"Pregúntame antes" va siempre activo** en las rutinas, aunque lo tengas apagado en el chat.
 
 La clave se enseña una sola vez; si la pierdes, pide una nueva. GitHub tiene que poder llegar a tu Studio por HTTPS: si solo entras por túnel SSH, usa rutinas por horario. Se guardan en `data/rutinas.json`.
+
+## 📱 Tareas desde Telegram
+
+Con el bot de avisos ya configurado, en **Chats → Avisos por Telegram** marca **Mandar tareas desde Telegram**. Después, en tu chat privado con el bot:
+- `/tarea <lo que quieres>`: entra en la cola de Studio, como si lo escribieras en el chat. Te avisa al terminar.
+- `/estado`: qué se está haciendo, qué hay en cola y si algo te espera.
+- Tus comandos rápidos también valen: `/revisar el login`.
+
+Seguridad: solo se aceptan mensajes de tu chat privado, escritos después de activarlo y de los últimos 5 minutos (lo que quedó guardado en Telegram no arranca nada). Esas tareas van siempre con **"pregúntame antes"**, como las rutinas. Quien tenga tu Telegram podría mandar tareas: actívalo solo si tu cuenta tiene verificación en dos pasos.
+
+## 🔍 Buscar en los chats
+
+En **Chats**, la caja de búsqueda mira el título y los mensajes de todos tus chats (sin importar tildes ni mayúsculas). Al pulsar un resultado se abre el chat en ese mensaje.
 
 ## Ver los cambios y deshacer un archivo
 
