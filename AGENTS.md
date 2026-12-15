@@ -39,6 +39,13 @@ Proyecto: **CubaXnova Studio**, espacio de trabajo web de código abierto para t
 - De GitHub solo se pasan campos con forma conocida (repo, rama, commit, flujo, enlace a github.com). Lo que llega de un webhook va marcado como datos.
 - Pruebas: `test/rutinas.test.js`.
 
+## Cambios por archivo, comandos rápidos y memoria
+- `server/snapshots.js`: `archivosDe(hash)` da estado y `+/-` de cada archivo (sin renombres); `diffArchivo` y `deshacerArchivo`
+  solo aceptan rutas que cambió esa foto. `deshacerArchivo` se niega si el archivo cambió después o tiene cambios sin guardar, y deja un commit `Studio: deshacer …`.
+- `server/plantillas.js`: comandos `/id` en `data/plantillas.json`; `expandir()` solo actúa si el mensaje empieza por `/`. La web expande antes de enviar.
+- `server/memoria.js`: `data/memoria.md` (permisos 600). `bloque()` se añade en `principalPrompt` y `subagentPrompt` de `codex.js`.
+- Pruebas: `test/cambios.test.js`.
+
 ## Reglas
 - Español en la interfaz, comentarios y documentación.
 - Sin dependencias nuevas salvo que sean imprescindibles; nada de pasos de build en el frontend.

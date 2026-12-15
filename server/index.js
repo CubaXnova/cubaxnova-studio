@@ -19,6 +19,8 @@ import * as preguntas from './preguntas.js';
 import { nuevoSeguimiento } from './agentes.js';
 import * as bot from './telegram-bot.js';
 import * as rutinas from './rutinas.js';
+import * as memoria from './memoria.js';
+import * as plantillas from './plantillas.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -231,6 +233,26 @@ api.get('/status', wrap(async () => {
     gatewayOk: gateway,
     gatewayConfigured: Boolean(config.freellmapiApiKey),
   };
+}));
+
+// Memoria del proyecto: notas que cada agente lee al empezar.
+api.get('/memoria', wrap(() => ({ texto: memoria.leer(), max: memoria.MAX })));
+api.post('/memoria', wrap((req) => memoria.guardar(req.body?.texto)));
+
+// Comandos rápidos (/revisar, /explicar…).
+api.get('/plantillas', wrap(() => plantillas.todas()));
+api.post('/plantillas', wrap((req) => plantillas.guardar(req.body)));
+api.post('/plantillas/expandir', wrap((req) => plantillas.expandir(req.body?.texto) || { texto: null }));
+api.delete('/plantillas/:id', wrap((req) => { plantillas.borrar(req.params.id); return { ok: true }; }));
+
+// Cambios de una tarea: ver lo que cambió en un archivo y deshacer solo ese archivo.
+api.get('/diff', wrap((req) => snaps.diffArchivo(String(req.query.hash || ''), String(req.query.path || ''))));
+api.post('/undo-file', wrap(async (req) => {
+  if (job) throw new Error('Hay una tarea en marcha. Espera a que termine para deshacer.');
+  const { chatId, hash, path: ruta } = req.body || {};
+  await snaps.deshacerArchivo(String(hash || ''), String(ruta || ''));
+  if (chatId) markUndone(chatId, hash, String(ruta));
+  return { ok: true };
 }));
 
 // Deshacer los cambios de la última tarea.

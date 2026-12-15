@@ -150,7 +150,7 @@ $('#logout').addEventListener('click', async () => { await api('/logout', { meth
 $$('.tab').forEach((t) => t.addEventListener('click', () => {
   $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
   $$('.tabpane').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${t.dataset.tab}`));
-  if (t.dataset.tab === 'chats') { loadChats(); loadSettings(); }
+  if (t.dataset.tab === 'chats') { loadChats(); loadSettings(); cargarPlantillas(); cargarMemoria(); }
   if (t.dataset.tab === 'files') loadFiles(currentDir);
   if (t.dataset.tab === 'rutinas') cargarRutinas();
 }));
@@ -168,6 +168,7 @@ $$('.bottomnav button').forEach((b) => b.addEventListener('click', () => {
 async function loadLibrary() {
   library = await api('/library');
   renderAgents(); renderSkills(); renderAgentSelect(); loadTeams();
+  cargarPlantillas();
 }
 let teams = [];
 async function loadTeams() {
@@ -438,18 +439,26 @@ function setBusy(v) {
 const input = $('#input');
 input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 200)}px`; });
 input.addEventListener('keydown', (e) => {
+  if (manejarTeclaSugerencias(e)) return;
   if (e.key === 'Enter' && !e.shiftKey && !matchMedia('(max-width: 900px)').matches) { e.preventDefault(); $('#composer').requestSubmit(); }
 });
 $('#composer').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const text = input.value.trim();
+  let text = input.value.trim();
   if ((!text && !attachments.length) || ws?.readyState !== 1) return;
   if (attachments.some((a) => !a.path)) return; // aún subiendo
+  // Comando rápido (/revisar …): se cambia por su instrucción guardada antes de enviarlo.
+  let agent = $('#agentSelect').value;
+  if (/^\/[a-z0-9]/i.test(text)) {
+    const x = await api('/plantillas/expandir', { method: 'POST', body: { texto: text } }).catch(() => null);
+    if (x?.texto) { text = x.texto; if (x.agent && library.agents.some((a) => a.id === x.agent && a.enabled)) agent = x.agent; }
+    ocultarSugerencias();
+  }
   const files = attachments.map((a) => a.path);
   addMsg('user', 'Tú', text || 'Mira los archivos adjuntos.', files);
   pendingSend = true;
   if (VOICE_RE.test(text)) wantVoice = true;
-  ws.send(JSON.stringify({ type: 'send', text, files, chatId, provider, agent: $('#agentSelect').value, routeProfile }));
+  ws.send(JSON.stringify({ type: 'send', text, files, chatId, provider, agent, routeProfile }));
   input.value = ''; input.style.height = 'auto';
   attachments = []; renderAttachments();
   setBusy(true);
@@ -724,6 +733,101 @@ $('#queueBox').addEventListener('click', (e) => {
   if (id && ws?.readyState === 1) ws.send(JSON.stringify({ type: 'unqueue', id }));
 });
 
+/* ---------------- Comandos rápidos (/revisar…) y memoria del proyecto ---------------- */
+let plantillas = [];
+async function cargarPlantillas() {
+  plantillas = await api('/plantillas').catch(() => plantillas);
+  const activos = library.agents.filter((a) => a.enabled);
+  $('#cmdList').innerHTML = plantillas.map((p) => `<li class="item" data-id="${esc(p.id)}">
+    <div class="name"><b>/${esc(p.id)}</b> · ${esc(p.nombre)}</div>
+    <div class="desc">${esc(p.texto.slice(0, 140))}${p.agent ? ` · ${esc(library.agents.find((a) => a.id === p.agent)?.name || p.agent)}` : ''}</div>
+    <div class="row"><button class="btn ghost small" data-c="editar" type="button">Editar</button><button class="btn ghost small" data-c="borrar" type="button">Borrar</button></div></li>`).join('')
+    || '<p class="muted tiny">No tienes comandos. Crea uno abajo.</p>';
+  const sel = cmdCampo('agent');
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">El que tengas elegido</option>' + activos.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('');
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+}
+const cmdCampo = (n) => $('#cmdForm').elements.namedItem(n);
+function cmdMsg(t, ok) { const el = $('#cmdMsg'); el.textContent = t; el.className = `tiny ${ok ? 'ok' : 'bad'}`; }
+function limpiarCmd() { $('#cmdForm').reset(); cmdCampo('antes').value = ''; $('#cmdCancel').classList.add('hidden'); }
+$('#cmdCancel').addEventListener('click', limpiarCmd);
+$('#cmdList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button');
+  const p = plantillas.find((x) => x.id === btn?.closest('[data-id]')?.dataset.id);
+  if (!p) return;
+  if (btn.dataset.c === 'editar') {
+    cmdCampo('antes').value = p.id; cmdCampo('cid').value = p.id; cmdCampo('nombre').value = p.nombre;
+    cmdCampo('agent').value = p.agent || ''; cmdCampo('texto').value = p.texto;
+    $('#cmdCancel').classList.remove('hidden');
+    cmdCampo('cid').focus();
+  }
+  if (btn.dataset.c === 'borrar' && confirm(`¿Borrar el comando /${p.id}?`)) {
+    try { await api(`/plantillas/${encodeURIComponent(p.id)}`, { method: 'DELETE' }); await cargarPlantillas(); } catch (err) { cmdMsg(err.message, false); }
+  }
+});
+$('#cmdForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const p = await api('/plantillas', { method: 'POST', body: {
+      antes: cmdCampo('antes').value || undefined, id: cmdCampo('cid').value, nombre: cmdCampo('nombre').value,
+      agent: cmdCampo('agent').value || null, texto: cmdCampo('texto').value } });
+    limpiarCmd();
+    cmdMsg(`Guardado. Escribe /${p.id} en el chat para usarlo.`, true);
+    await cargarPlantillas();
+  } catch (err) { cmdMsg(err.message, false); }
+});
+
+// Sugerencias al escribir "/" al principio del mensaje.
+let sugSel = 0;
+function ocultarSugerencias() { $('#cmdSuggest').classList.add('hidden'); }
+function sugerencias() {
+  const m = /^\/([a-z0-9-]*)$/i.exec(input.value);
+  return m ? plantillas.filter((p) => p.id.startsWith(m[1].toLowerCase())) : [];
+}
+function pintarSugerencias() {
+  const l = sugerencias();
+  const box = $('#cmdSuggest');
+  if (!l.length) return ocultarSugerencias();
+  sugSel = Math.min(sugSel, l.length - 1);
+  box.innerHTML = l.map((p, i) => `<li role="option" data-id="${esc(p.id)}" class="${i === sugSel ? 'sel' : ''}"><b>/${esc(p.id)}</b> · ${esc(p.nombre)}</li>`).join('');
+  box.classList.remove('hidden');
+}
+function elegirSugerencia(id) { input.value = `/${id} `; ocultarSugerencias(); input.focus(); }
+function manejarTeclaSugerencias(e) {
+  if ($('#cmdSuggest').classList.contains('hidden')) return false;
+  const l = sugerencias();
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { sugSel = (sugSel + (e.key === 'ArrowDown' ? 1 : l.length - 1)) % l.length; pintarSugerencias(); e.preventDefault(); return true; }
+  if ((e.key === 'Tab' || e.key === 'Enter') && l[sugSel]) { elegirSugerencia(l[sugSel].id); e.preventDefault(); return true; }
+  if (e.key === 'Escape') { ocultarSugerencias(); return true; }
+  return false;
+}
+input.addEventListener('input', () => { sugSel = 0; pintarSugerencias(); });
+$('#cmdSuggest').addEventListener('click', (e) => { const li = e.target.closest('[data-id]'); if (li) elegirSugerencia(li.dataset.id); });
+
+// Memoria del proyecto
+function memMsg(t, ok) { const el = $('#memMsg'); el.textContent = t; el.className = `tiny ${ok ? 'ok' : 'bad'}`; }
+function memContar() {
+  const n = $('#memText').value.length;
+  $('#memCount').textContent = `${n} / 8000`;
+}
+async function cargarMemoria() {
+  const m = await api('/memoria').catch(() => null);
+  if (!m) return;
+  if (document.activeElement !== $('#memText')) $('#memText').value = m.texto;
+  $('#memState').textContent = m.texto.trim() ? 'activa' : 'vacía';
+  $('#memState').classList.toggle('ok', Boolean(m.texto.trim()));
+  memContar();
+}
+$('#memText').addEventListener('input', memContar);
+$('#memSave').addEventListener('click', async () => {
+  try {
+    await api('/memoria', { method: 'POST', body: { texto: $('#memText').value } });
+    memMsg('Guardada. Los agentes la leen al empezar cada chat nuevo.', true);
+    await cargarMemoria();
+  } catch (err) { memMsg(err.message, false); }
+});
+
 /* ---------------- Rutinas: agentes que arrancan solos ---------------- */
 const DIA_CORTO = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
 const ORIGEN = { horario: 'por horario', webhook: 'por webhook', github: 'por GitHub', mano: 'a mano' };
@@ -975,6 +1079,32 @@ $('#brainBtn').addEventListener('click', () => {
 
 /* ---------------- Deshacer (fotos del workspace) ---------------- */
 const ST = { A: 'nuevo', M: 'cambiado', D: 'borrado', R: 'renombrado' };
+function archivoHTML(m, f, i) {
+  const num = !('mas' in f) ? '' : f.mas === null ? '<span class="f-num muted">binario</span>'
+    : `<span class="f-num"><span class="mas">+${f.mas}</span> <span class="menos">−${f.menos}</span></span>`;
+  const acciones = !m.hash ? '' : f.undone ? '<span class="muted tiny">deshecho</span>'
+    : `<button class="btn ghost small" data-f="ver" type="button">Ver</button>${m.undone ? '' : '<button class="btn ghost small" data-f="deshacer" type="button" title="Deshacer solo este archivo">↶</button>'}`;
+  return `<li data-i="${i}" class="${f.undone ? 'f-undone' : ''}"><span class="st-${esc(f.status)}">${ST[f.status] || esc(f.status)}</span>
+    <span class="f-ruta">${esc(f.path)}</span>${num}${acciones}</li>`;
+}
+/** Enseña lo que cambió en un archivo, con las líneas añadidas en verde y las quitadas en rojo. */
+async function verDiff(hash, ruta) {
+  const dlg = $('#diffDlg');
+  $('#diffTitle').textContent = ruta;
+  $('#diffInfo').textContent = 'Cargando…';
+  $('#diffBody').textContent = '';
+  if (!dlg.open) dlg.showModal();
+  try {
+    const d = await api(`/diff?hash=${encodeURIComponent(hash)}&path=${encodeURIComponent(ruta)}`);
+    $('#diffInfo').textContent = d.binario ? 'Archivo binario: no se puede enseñar el texto.' : `${ST[d.status] || d.status} · +${d.mas ?? 0} −${d.menos ?? 0}`;
+    $('#diffBody').innerHTML = d.diff.split('\n').map((l) => {
+      const c = l.startsWith('+++') || l.startsWith('---') || /^(diff|index|new file|deleted file|similarity|rename) /.test(l) ? 'd-meta'
+        : l.startsWith('@@') ? 'd-hunk' : l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : '';
+      return c ? `<span class="${c}">${esc(l) || ' '}</span>` : `${esc(l)}\n`;
+    }).join('');
+  } catch (err) { $('#diffInfo').textContent = err.message; }
+}
+$('#diffClose').addEventListener('click', () => $('#diffDlg').close());
 function addSnapshot(m) {
   clearEmpty();
   const el = document.createElement('div');
@@ -984,8 +1114,23 @@ function addSnapshot(m) {
     ? `<div class="muted tiny">⚠ Deshacer no revierte lo que cambie dentro de estos proyectos con su propio git: ${m.nested.map(esc).join(', ')}. Usa git dentro de cada uno.</div>` : '';
   el.innerHTML = `<div class="row"><span>📸 Esta tarea cambió <b>${n}</b> archivo${n === 1 ? '' : 's'}</span>
     ${!m.hash ? '' : m.undone ? '<b>↶ Deshecho</b>' : '<button class="btn small undo">↶ Deshacer</button>'}</div>${nested}
-    <details><summary class="muted tiny">Ver archivos</summary><ul>${(m.files || []).map((f) =>
-      `<li><span class="st-${esc(f.status)}">${ST[f.status] || esc(f.status)}</span> ${esc(f.path)}</li>`).join('')}</ul></details>`;
+    <details><summary class="muted tiny">Ver archivos</summary><ul>${(m.files || []).map((f, i) => archivoHTML(m, f, i)).join('')}</ul></details>`;
+  el.querySelector('ul')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button');
+    const f = m.files?.[Number(btn?.closest('li')?.dataset.i)];
+    if (!f) return;
+    if (btn.dataset.f === 'ver') return verDiff(m.hash, f.path);
+    if (btn.dataset.f === 'deshacer') {
+      const que = f.status === 'A' ? 'Se borra porque lo creó esta tarea.' : 'Vuelve a como estaba antes de la tarea.';
+      if (!confirm(`¿Deshacer solo ${f.path}? ${que}`)) return;
+      btn.disabled = true;
+      try {
+        await api('/undo-file', { method: 'POST', body: { chatId, hash: m.hash, path: f.path } });
+        f.undone = true;
+        btn.closest('li').outerHTML = archivoHTML(m, f, Number(btn.closest('li').dataset.i));
+      } catch (err) { alert(err.message); btn.disabled = false; }
+    }
+  });
   el.querySelector('.undo')?.addEventListener('click', async (e) => {
     if (!confirm(`¿Deshacer los cambios de esta tarea? Se restauran ${n} archivo(s) a como estaban antes.`)) return;
     e.target.disabled = true;
